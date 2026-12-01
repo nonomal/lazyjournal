@@ -15,14 +15,15 @@ goreleaser.log
 /dist/
 
 # Linters
-linters.md
-results.md
+lint*.md
+*results.md
 
 # Test reports
 *report.md
 *.out
 test.log
 interface.log
+test.json
 
 # Profiling
 *.pprof

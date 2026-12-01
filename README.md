@@ -3,26 +3,26 @@
 </p>
 
 <p align="center">
-    <a href="https://github.com/Lifailon/lazyjournal/releases"><img title="GitHub Download" src="https://img.shields.io/github/downloads/lifailon/lazyjournal/total?logo=github&color=green&label=Downloads"></a>
-    <a href="https://launchpad.net/~lifailon/+archive/ubuntu/lazyjournal"><img title="Ubuntu Launchpad PPA" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.launchpad.net%2F1.0%2F~lifailon%2F%2Barchive%2Fubuntu%2Flazyjournal%3Fws.op%3DgetPublishedSources%26distro_series%3Dhttps%3A%2F%2Fapi.launchpad.net%2F1.0%2Fubuntu%2Fjammy%26status%3DPublished&query=entries[0].source_package_version&label=Ubuntu+PPA&logo=ubuntu&color=orange"></a>
+    <a href="https://github.com/Lifailon/lazyjournal"><img title="Go version"src="https://img.shields.io/github/go-mod/go-version/lifailon/lazyjournal?logo=go"></a>
+    <!--
+    <a href="https://github.com/Lifailon/lazyjournal/wiki"><img title="Go coverage"src="https://raw.githubusercontent.com/wiki/Lifailon/lazyjournal/coverage.svg"></a>
+    -->
+    <a href="https://codecov.io/gh/Lifailon/lazyjournal"><img title="Codecov"src="https://img.shields.io/codecov/c/github/Lifailon/lazyjournal?label=Coverage&logo=codecov"></a>
+<br>
+    <a href="https://formulae.brew. sh/formula/lazyjournal"><img title="Homebrew" src="https://img.shields.io/debian/v/lazyjournal/testing?logo=Debian&color=gray&label=Debian"></a>
+    <!--
+    <a href="https://launchpad.net/~lifailon/+archive/ubuntu/lazyjournal"><img title="Ubuntu Launchpad PPA" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.launchpad.net%2F1.0%2F~lifailon%2F%2Barchive%2Fubuntu%2Flazyjournal%3Fws.op%3DgetPublishedSources%26distro_series%3Dhttps%3A%2F%2Fapi.launchpad.net%2F1.0%2Fubuntu%2Fjammy%26status%3DPublished&query=entries[0].source_package_version&label=PPA&logo=ubuntu&color=orange"></a>
+    -->
     <a href="https://formulae.brew.sh/formula/lazyjournal"><img title="Homebrew" src="https://img.shields.io/homebrew/v/lazyjournal?logo=homebrew&color=yellow&label=Homebrew"></a>
+<br>
     <a href="https://anaconda.org/conda-forge/lazyjournal"><img title="Conda Forge" src="https://img.shields.io/conda/vn/conda-forge/lazyjournal?logo=anaconda&color=green&label=Conda"></a>
     <a href="https://aur.archlinux.org/packages/lazyjournal"><img title="Arch Linux" src="https://img.shields.io/aur/version/lazyjournal?logo=arch-linux&color=blue&label=AUR"></a>
-    <a href="https://hub.docker.com/r/lifailon/lazyjournal"><img title="Docker Hub" src="https://img.shields.io/docker/image-size/lifailon/lazyjournal/latest?logo=docker&color=blue&label=Docker+Hub"></a>
-<br>
-    <a href="https://github.com/Lifailon/lazyjournal/actions/workflows/build.yml"><img title="Actions Build"src="https://github.com/Lifailon/lazyjournal/actions/workflows/build.yml/badge.svg"></a>
-    <a href="https://github.com/Lifailon/lazyjournal/wiki"><img title="Go coverage report"src="https://raw.githubusercontent.com/wiki/Lifailon/lazyjournal/coverage.svg"></a>
-    <a href="https://goreportcard.com/report/github.com/Lifailon/lazyjournal"><img src="https://goreportcard.com/badge/github.com/Lifailon/lazyjournal" alt="Go Report"></a>
-    <a href="https://app.fossa.com/projects/git%2Bgithub.com%2FLifailon%2Flazyjournal?ref=badge_shield&issueType=security" alt="FOSSA Status"><img src="https://app.fossa.com/api/projects/git%2Bgithub.com%2FLifailon%2Flazyjournal.svg?type=shield&issueType=security"/></a>
-<br>
-    <a href="https://github.com/avelino/awesome-go?tab=readme-ov-file#logging"><img src="https://awesome.re/mentioned-badge.svg" alt="Mentioned in Awesome Go"></a>
-    <a href="https://pkg.go.dev/github.com/Lifailon/lazyjournal"><img src="https://pkg.go.dev/badge/github.com/Lifailon/lazyjournal.svg" alt="Go Reference"></a>
-    <a href="https://deepwiki.com/Lifailon/lazyjournal"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
+    <a href="https://hub.docker.com/r/lifailon/lazyjournal"><img title="Docker Hub" src="https://img.shields.io/docker/v/lifailon/lazyjournal/latest?logo=docker&color=blue&label=Docker+Hub"></a>
 </p>
 
 Terminal user interface for viewing logs from `journald`, `auditd`, file system, Docker and Podman containers, Compose stacks and Kubernetes pods with support for log highlighting and several filtering modes. Written in Go with the [awesome-gocui](https://github.com/awesome-gocui/gocui) (fork [gocui](https://github.com/jroimartin/gocui)) library.
 
-This tool is inspired by and made with love for [LazyDocker](https://github.com/jesseduffield/lazydocker) and [LazyGit](https://github.com/jesseduffield/lazygit). It is also included in [Awesome-Go](https://github.com/avelino/awesome-go?tab=readme-ov-file#logging), [Awesome-TUIs](https://github.com/rothgar/awesome-tuis?tab=readme-ov-file#development) and [Awesome-Docker](https://github.com/veggiemonk/awesome-docker?tab=readme-ov-file#terminal-ui), check out other useful projects on the repository pages.
+This tool is inspired by and made with love for [LazyDocker](https://github.com/jesseduffield/lazydocker) and [LazyGit](https://github.com/jesseduffield/lazygit) ❤️
 
 > [!NOTE]
 > You can try it out on the [Killercoda](https://killercoda.com/lazyjournal/scenario/playground) playground.
@@ -57,22 +57,16 @@ This tool is inspired by and made with love for [LazyDocker](https://github.com/
 
 Supports 4 filtering modes:
 
-- **Default** - case sensitive exact search.
-- **Fuzzy** (like `fzf`) - custom inexact case-insensitive search (searches for all phrases separated by a space anywhere on a line).
-- **Regex** (like `grep`) - search with regular expression support, based on the built-in [regexp](https://pkg.go.dev/regexp) library, case-insensitive by default (in case a regular expression syntax error occurs, the input field will be highlighted in red).
-- **Date** - filtering by date (`since` and/or `until`) for journald logs, as well as Docker or Podman containers (only supported in streaming mode) using the left and right arrow keys. This mode can be used in combination with other filtering modes and can improve loading performance for large logs. Changing the UTC offset is supported using the `-T/--timezone-filter` flag or the `timezoneFilter` configuration parameter (default: `+00:00`).
+- **Exact** (default) - an exact search for the specified substring.
+- **Fuzzy** (like `fzf`) - searches for all specified words (separated by spaces) anywhere within a string.
+- **Regex** (like `grep`) - search with support for regular expressions, based on the built-in [regexp](https://pkg.go.dev/regexp) library (if there is a syntax error in the regular expression, the input field will be highlighted in red).
+- **Date** - filtering by date (`since` and/or `until`) for journald logs, as well as Docker and Podman containers (only supported in streaming mode) using the left and right arrow keys. This mode can be used in combination with other filtering modes and can improve loading performance for large logs. Changing the UTC offset is supported using the `-T/--timezone-filter` flag or the `timezoneFilter` configuration parameter (default: `+00:00`). Use the `delete` (default) key to disable date-based filtering (the current filter mode is displayed at the bottom of the interface).
+
+In all filtering modes, a global ignore case search can be enabled using the `Ctrl+I` hotkey. In addition to text-based filtering, `journald` logs can be filtered by priority (`Ctrl+P`, `-J/--journal-priority`, or `journalPriority`) and by system boot period (`Ctrl+B`, `-b/--journal-boot`, or `journalBootPeriod`).
 
 ### Highlighting
 
-Several log output coloring modes are supported:
-
-- **default** - built-in log highlighter by default, requires no dependencies and is several times faster than other tools (including in [command-line mode](#command-line-mode)).
-- **tailspin** - uses [tailspin](https://github.com/bensadeh/tailspin).
-- **bat** - uses [bat](https://github.com/sharkdp/bat) in ansi mode and log language (much slower than other modes).
-
-When using external tools, they are required to be already installed on your system. You can also disable output highlighting with the `Ctrl+Q` keyboard shortcut, this is useful for improving performance when viewing large logs or if your terminal already has a built-in highlighting feature, such as [WindTerm](https://github.com/kingToolbox/WindTerm).
-
-The built-in highlighting by default supports several color groups:
+The project features built-in log highlighting, which supports several color groups:
 
 - **Custom** - URLs, HTTP request methods and response status codes, double quotes and braces for json, file paths and processes in UNIX.
 - **Yellow** - warnings and known names (host name and system users).
@@ -83,8 +77,10 @@ The built-in highlighting by default supports several color groups:
 
 A full list of all keywords can be found in the [color.log](/color.log) file (used for testing only).
 
-> [!IMPORTANT]
+> [!NOTE]
 > If you have suggestions for improving log highlighting (e.g. adding new keywords), you can open an [issue](https://github.com/Lifailon/lazyjournal/issues) for a new feature.
+
+You can disable output highlighting using the `Ctrl+W` keyboard shortcut. This can be useful in cases where the terminal already includes a built-in highlighting feature (for example, in [WindTerm](https://github.com/kingToolbox/WindTerm)).
 
 ## Install
 
@@ -100,8 +96,26 @@ curl -sSL https://raw.githubusercontent.com/Lifailon/lazyjournal/main/scripts/in
 
 This command will run a script that will download the latest binary (auto-detect OS and arch) from the GitHub repository to your home directory along with other executables (default path is `~/.local/bin/lazyjournal`) and configurations (`~/.config/lazyjournal/config.yml`) for the current user, and also grant execute permission.
 
-### apt (Ubuntu / Debian)
+### Go package
 
+You can install it on any system using the [Go](https://pkg.go.dev/github.com/Lifailon/lazyjournal) package manager:
+
+```bash
+go install github.com/Lifailon/lazyjournal@0.8.7
+```
+
+### apt (Debian / Ubuntu)
+
+LazyJournal is now officially available in the [Debian repositories](https://tracker.debian.org/pkg/lazyjournal) (unstable and testing), so to install just execute:
+
+```bash
+sudo apt update # Update repositories
+sudo apt install lazyjournal # Install LazyJournal
+lazyjournal -h # View help
+lazyjournal # Execute LazyJournal
+```
+
+<!-- 
 To install and remove packages on an Ubuntu system, you can use the `apt` package manager from the [PPA](https://launchpad.net/~lifailon/+archive/ubuntu/lazyjournal) repository:
 
 ```bash
@@ -109,11 +123,12 @@ sudo add-apt-repository -y ppa:lifailon/lazyjournal
 sudo apt update
 sudo apt install -y lazyjournal
 ```
+-->
 
-Or download the `deb` package from the GitHub releases page for installation on any Debian-based system.
+Or download the `deb` package from the GitHub releases page for installation on any Debian-based system, while LazyJournal gradually makes its way into the distribution repositories.
 
 ```bash
-curl -sSL https://github.com/Lifailon/lazyjournal/releases/download/0.8.6/lazyjournal-0.8.6-$(dpkg --print-architecture).deb -o /tmp/lazyjournal.deb
+curl -sSL https://github.com/Lifailon/lazyjournal/releases/download/0.8.7/lazyjournal-0.8.7-$(dpkg --print-architecture).deb -o /tmp/lazyjournal.deb
 sudo apt install -y /tmp/lazyjournal.deb && rm /tmp/lazyjournal.deb
 ```
 
@@ -148,6 +163,14 @@ If you are an Arch Linux user, you can also install from the [AUR](https://aur.a
 paru -S lazyjournal
 ```
 
+### Temporary shell (Nix)
+
+To run it in a temporary environment without a permanent installation, install [Nix](https://nixos.org/download) and launch lazyjournal via the [NixOS](https://search.nixos.org/packages?channel=26.05&query=lazyjournal#show=lazyjournal) package manager:
+
+```bash
+nix-shell -p lazyjournal
+```
+
 ### Docker (Debian-based)
 
 Download the [docker-compose](/docker/debian/docker-compose.yml) file and run the container using the image from [Docker Hub](https://hub.docker.com/r/lifailon/lazyjournal):
@@ -163,9 +186,9 @@ The image comes pre-installed with the packages required for the application to 
 
 To access Kubernetes logs, you need to forward the configuration to the container. If you're using a local cluster (e.g. k3s), change the cluster server address in the configuration to the host address on the local network.
 
-### Web mode
+### Web mode (ttyd)
 
-The container comes pre-configured with a [ttyd](https://github.com/tsl0922/ttyd). To manage the interface via a web browser, edit the following variables:
+The container image comes with [ttyd](https://github.com/tsl0922/ttyd) pre-configured. To manage the interface via a web browser, edit the following variables:
 
 ```env
 # Enable Web mode
@@ -200,14 +223,6 @@ To read logs, automatic detection of the following encodings is supported:
 - `UTF-16 without BOM`
 - `Windows-1251` by default
 
-### Go package
-
-You can install it as a package using [Go](https://pkg.go.dev/github.com/Lifailon/lazyjournal) (this will install the version from the latest commit, which may be unstable):
-
-```bash
-go install github.com/Lifailon/lazyjournal@latest
-```
-
 ## Usage
 
 You can start the interface from anywhere: `lazyjournal` or use `lazyjournal -h` for help on available flags.
@@ -222,7 +237,7 @@ Hotkeys, interface settings and application flag values can be overridden using 
 
 Mouse control is supported (but can also be disabled with the `-m` flag or configuration) for selecting window and the log from list, as well as lists and logs scrolling. To copy text, use the `Alt+Shift` key combination while selecting.
 
-### Remote mode
+### Remote mode (ssh)
 
 Supports access to logs on a remote system using standard `ssh` arguments to configure the connection (passed as a single quoted parameter).
 
@@ -256,50 +271,36 @@ Host *
   StrictHostKeyChecking no
 ```
 
-### Command-line mode
+### Command-line mode (cli)
 
 Output highlighting and filtering are supported in command line mode:
 
 ```bash
-# Add an alias to your shell profile
-alias lj=lazyjournal >> $HOME/.bashrc
+# Add an alias to your shell profile (optional)
+echo "alias lj=lazyjournal" >> "$HOME/.bashrc" && source "$HOME/.bashrc"
 
 # Highlight output from standard input
 cat /var/log/syslog | lj -c
 
-# Filtering in fuzzy search
-cat /var/log/syslog | lj -f "error"
+# Filtering in exact search mode
+cat /var/log/syslog | lj -e "error"
+# Filtering in fuzzy search mode
+cat /var/log/syslog | lj -f "error docker"
+# Filtering using regular expressions (regex)
+cat /var/log/syslog | lj -r "error|fail|fatal"
 
-# Filtering using regular expressions
-cat /var/log/syslog | lj -r "error|fatal|fail|crash"
-
-# Filtering with subsequent highlighting of the output
-cat /var/log/syslog | lj -r "error|fatal|fail|crash" -c
+# Highlighting and ignore case are supported with any filtering mode
+cat /var/log/syslog | lj -r "error|fail|fatal" -c -i
 ```
 
-### Build
+## Build
 
-Clone the repository and use Make to build the binary:
+Clone the repository and use Go to build the binary file:
 
 ```bash
 git clone https://github.com/Lifailon/lazyjournal
 cd lazyjournal
-make build
-```
-
-> [!NOTE]
-> The repository uses AI-powered release analysis in the [changelog](/CHANGELOG.md) file, as well as review commits, PR and issues in [Actions](https://github.com/Lifailon/lazyjournal/actions).
-
-### Testing
-
-Unit tests cover all main functions and interface operation.
-
-```bash
-# Get a list of all tests
-make test-list
-# Run selected or all tests
-make test-run case=TestMockInterface
-make test-all
+go build .
 ```
 
 > [!NOTE]
@@ -307,14 +308,37 @@ make test-all
 
 ## Contributing
 
-Since this is my first Go project, there may be some bad practices, BUT I want to make `lazyjournal` better. Any contribution will be appreciated! If you want to implement any new feature or fix something, please [open an issue](https://github.com/Lifailon/lazyjournal/issues) first.
+Since this is my first Go project, there may be some bad practices, BUT I want to make `lazyjournal` better. Any contribution will be appreciated!
+
+If you would like to add a new feature, please first [open an issue](https://github.com/Lifailon/lazyjournal/issues) to discuss it. If you have found a problem and are able to fix it yourself, please submit a [Pull Request](https://github.com/Lifailon/lazyjournal/pulls).
 
 Thanks to all participants for their contributions:
 
 - [Matteo Giordano](https://github.com/malteo) for upload and update the package in `AUR`.
 - [Ueno M.](https://github.com/eunos-1128) for upload and update the package in `Homebrew` and `Conda`.
+- [Fierro Viejo](https://github.com/fierroviejo) for upload and update the package in `Debian`.
+- [Leah Amelia Chen](https://github.com/pluiedev) maintainer of the package for `NixOS`.
 
-You can also upload the package yourself to any package manager you use and make [Pull Requests](https://github.com/Lifailon/lazyjournal/pulls).
+## Mentions
+
+Spreading the word about a project is the best way to contribute to its development, as it can attract users with new ideas as well as other developers. If you have shared the project on social media, you can mention this in an [issue](https://github.com/Lifailon/lazyjournal/issues) or add a link to the post via a [PR](https://github.com/Lifailon/lazyjournal/pulls).
+
+Mentions of the project on social media:
+
+- [Habr](https://habr.com/ru/articles/899750)
+- [The Terminal Index](https://cli.masoko.net/tools/lazyjournal)
+- [Linux News](https://linuxnews.de/lazyjournal-vereinfacht-den-zugriff-auf-log-dateien)
+- [Product Hunt](https://www.producthunt.com/products/lazyjournal)
+- [Medium](https://lifailon.medium.com/lazyjournal-a-terminal-user-interface-for-logs-de73ae96d042)
+- [Dev.to](https://dev.to/lifailon/lazyjournal-a-terminal-user-interface-for-logs-1n2j)
+
+The project is also included in a list of awesome tools:
+
+- [Awesome Go](https://github.com/avelino/awesome-go?tab=readme-ov-file#logging)
+- [Awesome TUIs](https://github.com/rothgar/awesome-tuis?tab=readme-ov-file#development)
+- [Awesome Docker](https://github.com/veggiemonk/awesome-docker?tab=readme-ov-file#terminal)
+
+Please take a look at other useful projects on the pages of these repositories.
 
 ## Alternatives
 

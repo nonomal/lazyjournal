@@ -1,4 +1,4 @@
-name: Build snap packages and push to Snapcraft
+name: "[CI] Build snap packages and push to Snapcraft"
 
 on:
   workflow_dispatch:
@@ -12,21 +12,24 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository (main branch and 1 last commits)
-        uses: actions/checkout@v6
+      - name: Checkout repository (main branch and last commits)
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           ref: main
 
       - name: Install Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
-          go-version: 1.25
+          go-version: 1.27.0
 
       - name: Install packages for build
         run: |
@@ -53,12 +56,14 @@ jobs:
                 command: bin/lazyjournal
             parts:
               lazyjournal:
-                  plugin: dump
-                  source: .
-                  override-build: |
-                    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/lazyjournal-latest-linux-amd64
-                    mkdir -p $SNAPCRAFT_PART_INSTALL/bin
-                    cp ./bin/lazyjournal-latest-linux-amd64 $SNAPCRAFT_PART_INSTALL/bin/lazyjournal
+                plugin: go
+                source: .
+                build-snaps:
+                  - go/1.25/stable
+                override-build: |
+                  CGO_ENABLED=0 go build -o bin/lazyjournal-latest-linux-amd64
+                  mkdir -p $SNAPCRAFT_PART_INSTALL/bin
+                  cp ./bin/lazyjournal-latest-linux-amd64 $SNAPCRAFT_PART_INSTALL/bin/lazyjournal
             EOF
 
       - name: Build snap package for amd64 and arm64
@@ -67,10 +72,10 @@ jobs:
           sed -i "s/latest/$version/g" snapcraft.yaml
           mkdir packages
           for arch in amd64 arm64; do
-            sed -i "s/latest/$arch/g" snapcraft.yaml
-            snapcraft --destructive-mode
+            sed -i -E "s/(amd64|arm64)/$arch/g" snapcraft.yaml
+            snapcraft clean --destructive-mode
+            GOARCH=$arch snapcraft pack --destructive-mode
             mv *.snap packages/lazyjournal-$version-$arch.snap
-            sed -i "s/$arch/latest/g" snapcraft.yaml
           done
           ls packages/*.snap
 

@@ -1,4 +1,4 @@
-name: Build deb packages and push to Ubuntu PPA
+name: "[CI] Build deb packages and push to Ubuntu PPA"
 
 on:
   workflow_dispatch:
@@ -37,6 +37,13 @@ on:
         description: 'Publish to PPA'
         default: false
         type: boolean
+      Upload:
+        description: 'Upload deb packages to artifacts'
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -45,8 +52,8 @@ jobs:
     runs-on: ${{ github.event.inputs.Runner }}
 
     steps:
-      - name: Checkout repository (main branch and 1 last commits)
-        uses: actions/checkout@v6
+      - name: Checkout repository (main branch and last commits)
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           ref: main
@@ -61,17 +68,20 @@ jobs:
           lazyjournal -v
           sudo apt remove -y lazyjournal
 
+      # Install Go from PPA: https://launchpad.net/~longsleep/+archive/ubuntu/golang-backports
       - name: Install Go
         if: ${{ github.event.inputs.Install != 'true' }}
         run: |
+          sudo add-apt-repository ppa:longsleep/golang-backports -y
           sudo apt-get update
-          sudo apt-get install -y golang-1.24-go
-          /usr/lib/go-1.24/bin/go version
+          sudo apt-get install -y golang-1.27-go
+          echo "/usr/lib/go-1.27/bin" >> $GITHUB_PATH
+          /usr/lib/go-1.27/bin/go version
 
       - name: Install dependencies for build deb package
         if: ${{ github.event.inputs.Install != 'true' }}
         run: |
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             devscripts \
             debhelper \
             dh-golang \
@@ -82,7 +92,7 @@ jobs:
 
       - name: Import GPG key
         if: ${{ github.event.inputs.Install != 'true' }}
-        uses: crazy-max/ghaction-import-gpg@v6
+        uses: crazy-max/ghaction-import-gpg@v7
         with:
           gpg_private_key: ${{ secrets.PPA_GPG_PRIVATE_KEY }}
 
@@ -94,7 +104,7 @@ jobs:
           DISTRO: ${{ github.event.inputs.Distro }}
           APP_VERSION: ${{ github.event.inputs.Version }}
         run: |
-          export PATH="/usr/lib/go-1.24/bin:$PATH"
+          export PATH="/usr/lib/go-1.27/bin:$PATH"
           export GOTOOLCHAIN=local
           export DEBFULLNAME="$DEB_FULLNAME"
           export DEBEMAIL="$DEB_EMAIL"
@@ -111,8 +121,8 @@ jobs:
           sed -i '1a export GOFLAGS=-mod=vendor' debian/rules
 
           echo -e "\n\033[33m>>> Update go version\033[0m\n"
-          sed -i 's/golang-any/golang-1.24-go/' debian/control
-          sed -i '1a export PATH := /usr/lib/go-1.24/bin:$(PATH)' debian/rules
+          sed -i 's/golang-any/golang-1.27-go/' debian/control
+          sed -i '1a export PATH := /usr/lib/go-1.27/bin:$(PATH)' debian/rules
           sed -i '1a export GOTOOLCHAIN := local' debian/rules
 
           echo -e "\n\033[33m>>> Update debian control\033[0m\n"
@@ -152,3 +162,11 @@ jobs:
         if: ${{ github.event.inputs.Install != 'true' && github.event.inputs.Push == 'true' }}
         run: |
           dput ppa:lifailon/lazyjournal *.changes
+
+      - name: Upload deb package to artifacts
+        if: ${{ github.event.inputs.Install != 'true' && github.event.inputs.Upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: deb-packages
+          path: ./*.deb
+          if-no-files-found: error

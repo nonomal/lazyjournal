@@ -6,11 +6,13 @@ settings:
   tailModeDisable: false
   tailModeLines: 10000
   updateInterval: 5
+  ignoreCaseFilter: false
   minSymbolFilter: 3
+  delayFilter: 500
   timezoneFilter: +00:00
   mouseDisable: false
   wrapModeDisable: false
-  colorMode: default
+  colorModeDisable: false
   colorActionsDisable: false
   # Filter the list of user and system units by type (e.g. service,timer,scope,socket,mount)
   unitType: service
@@ -18,22 +20,21 @@ settings:
   journalField: SYSLOG_IDENTIFIER
   # Filter the log output by priority (available values: debug, info, notice, warning, err, crit, alert, emerg)
   journalPriority: debug
-  # Filter the log output by system boot period (e.g. 0 current or -1 previous)
-  journalBoot: all
+  # Filter the log output by system boot period (e.g., 0 for the current boot, -1 for the previous one, etc.)
+  journalBootPeriod: all
   customPath: ""
   dockerStreamOnly: false
   dockerContext: default
   podmanContext: ""
   kubernetesContext: default
   kubernetesNamespace: all
-  disableFastMode: false
 
 # Default interface settings
 interface:
   # Lists in panels when the interface is started
   # Available system log lists: systemUnits, userUnits, systemJournals, kernelBoot, auditd
   systemLogList: systemUnits
-  # Available file log lists: varlog, customPath, home, descriptor
+  # Available file log lists: varlog, customPath, descriptor
   fileLogList: varlog
   # Available container log lists: docker, compose, podman, kubernetes
   containerLogList: docker
@@ -81,11 +82,15 @@ hotkeys:
   autoUpdateJournal: ctrl+u
   updateJournal: ctrl+r
   updateLists: ctrl+q
+  switchIgnoreCaseFilter: ctrl+i
   switchColorMode: ctrl+w
   switchPriority: ctrl+p
+  switchSystemBootPeriod: ctrl+b
   switchDockerMode: ctrl+d
   switchStreamMode: ctrl+s
+  switchKubePreviousPods: ctrl+o
   timestampShow: ctrl+t
+  copyToClipboard: shift+c
   exit: ctrl+c
 
 # List of ssh hosts with flags for connection from the interface

@@ -1,38 +1,34 @@
-name: Linters check and auto-fix
+name: "[GO] Linters check"
 
 on:
   workflow_dispatch:
     inputs:
-      Update:
-        description: 'Update go version'
-        default: false
-        type: boolean
-      Version:
-        description: 'Version for Go'
-        required: false
-        default: '1.25'
-      Modules:
-        description: 'Update dependencies in modules'
-        default: false
-        type: boolean
+      Branch:
+        description: 'Branch for checkout'
+        required: true
+        default: 'main'
       Golangci:
         description: 'Golangci linters check'
         default: false
         type: boolean
-      Fix:
-        description: 'Golangci linters fix'
-        default: false
-        type: boolean
-      PR:
-        description: 'Create Pull Request'
-        default: false
-        type: boolean
+      Ver:
+        description: 'Golangci version'
+        required: true
+        default: '2.15.0'
       Gocrit:
         description: 'Go critical linters check'
         default: false
         type: boolean
       Gosec:
         description: 'Go security linters check'
+        default: false
+        type: boolean
+      Fix:
+        description: 'Golangci linters auto-fix'
+        default: false
+        type: boolean
+      PR:
+        description: 'Create Pull Request'
         default: false
         type: boolean
 
@@ -43,7 +39,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      models: read
 
     runs-on: ubuntu-latest
 
@@ -51,77 +46,41 @@ jobs:
       APP_VERSION: "latest"
 
     steps:
-      - name: Checkout repository (main branch and 1 last commits)
-        uses: actions/checkout@v6
+      - name: Checkout repository (${{ github.event.inputs.Branch }} branch)
+        uses: actions/checkout@v7
         with:
-          fetch-depth: 1
-          ref: main
+          ref: ${{ github.event.inputs.Branch }}
 
-      - name: Install Go
-        uses: actions/setup-go@v6
+      - name: Install Go 1.26
+        uses: actions/setup-go@v7
         with:
-          go-version: 1.25
+          go-version: 1.27.0
 
-      - name: Install dependencies
+      - name: Code verify and check build
         run: |
-          go fmt ./...
           go vet ./...
-          go get ./...
-          go mod tidy
-          go mod verify
-          go build -v ./...
+          go build -v -o /dev/null ./...
 
       - name: Get build parameters to summary
         shell: bash
         run: |
-          echo "### Parameters" >> $GITHUB_STEP_SUMMARY
-          echo "- **Update go version**: ${{ github.event.inputs.Update == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Update dependencies in** `go.mod`: ${{ github.event.inputs.Modules == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
+          echo "## Parameters" >> $GITHUB_STEP_SUMMARY
+          echo "- **Branch for checkout**: ${{ github.event.inputs.Branch }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Golangci linters check**: ${{ github.event.inputs.Golangci == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Golangci linters auto-fix in** `main.go`: ${{ github.event.inputs.Fix == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Create Pull Request**: ${{ github.event.inputs.PR == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Golangci version**: ${{ github.event.inputs.Ver }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Go critical linters check**: ${{ github.event.inputs.Gocrit == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
           echo "- **Go security linters check**: ${{ github.event.inputs.Gosec == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Golangci linters auto-fix**: ${{ github.event.inputs.Fix == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Create Pull Request**: ${{ github.event.inputs.PR == 'true' && '✅' || '❌' }}" >> $GITHUB_STEP_SUMMARY
 
       - name: Get app version in env
         run: |
           APP_VERSION=$(go run main.go -v)
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
 
-      - name: Update Go version
-        if: ${{ github.event.inputs.Update == 'true' && github.event.inputs.Version != '' }}
-        run: |
-          go mod edit -go=${{ github.event.inputs.Version }}
-          # go mod edit -toolchain=go${{ github.event.inputs.Version }}
-          go mod tidy
-
-      - name: Reinstall Go on new version
-        if: ${{ github.event.inputs.Update == 'true' && github.event.inputs.Version != '' }}
-        uses: actions/setup-go@v6
-        with:
-          go-version: ${{ github.event.inputs.Version }}
-          cache: true
-
-      - name: Update dependencies in modules
-        if: ${{ github.event.inputs.Modules == 'true' }}
-        run: go get -u ./...
-
-      - name: Create Pull Request for update go version amd dependencies
-        if: ${{ github.event.inputs.Modules == 'true' && github.event.inputs.PR == 'true' }}
-        uses: peter-evans/create-pull-request@v8
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "update go version and package dependencies"
-          branch: "fix/${{ env.APP_VERSION }}-update"
-          title: "Updated dependencies"
-          body: "Updated go version and modules in `go.mod` and `go.sum` files."
-          add-paths: |
-            go.mod
-            go.sum
-
-      - name: Install golangci
+      - name: Install golangci ${{ github.event.inputs.Ver }}
         if: ${{ github.event.inputs.golangci == 'true' || github.event.inputs.Fix == 'true' }}
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.8.0
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v${{ github.event.inputs.Ver }}
 
       - name: Golangci check config
         id: configCheck
@@ -146,43 +105,43 @@ jobs:
           linters=$(cat linters.md | awk -F ":" '/:/ {print "- [" $1"](https://golangci-lint.run/docs/linters/configuration/#"$1") -" $2":"$3; next} {print $0}')
           echo "$linters" > linters.md
 
-      - name: Golangci linters check using Action
+      - name: Golangci linters check using Action for send results to Telegram
         id: golangci
         if: ${{ github.event.inputs.golangci == 'true' || github.event.inputs.Fix == 'true' }}
         continue-on-error: true
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.8.0
-          args: ./main.go
+          version: v${{ github.event.inputs.Ver }}
+          args: ./...
 
-      - name: Get issues result from linters check to summary
+      - name: Golangci linters check for get issue list and send to GitHub Summary
         if: ${{ github.event.inputs.golangci == 'true' || github.event.inputs.Fix == 'true' }}
         continue-on-error: true
         run: |
           echo "### Linters check results" >> $GITHUB_STEP_SUMMARY
-          golangci-lint run ./main.go > results.md || true
+          golangci-lint run ./... > results.md || true
           sed -n '/issues:/,$p' -i results.md
           cat results.md >> $GITHUB_STEP_SUMMARY
 
-      - name: Golangci linters fix in main.go
+      - name: Golangci linters auto-fix in sources
         if: ${{ github.event.inputs.Fix == 'true' }}
         continue-on-error: true
-        run: golangci-lint run --fix ./main.go
+        run: golangci-lint run --fix ./...
 
-      - name: Golangci linters check after fix
+      - name: Golangci linters check after auto-fix
         if: ${{ github.event.inputs.Fix == 'true' }}
         continue-on-error: true
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.8.0
-          args: ./main.go
+          version: v${{ github.event.inputs.Ver }}
+          args: ./...
 
       - name: Get issues result from linters check to summary after fix
         if: ${{ github.event.inputs.Fix == 'true' }}
         continue-on-error: true
         run: |
           echo "### Linters check results after fix" >> $GITHUB_STEP_SUMMARY
-          golangci-lint run ./main.go > results.md || true
+          golangci-lint run ./... > results.md || true
           sed -n '/issues:/,$p' -i results.md
           cat results.md >> $GITHUB_STEP_SUMMARY
 
@@ -198,10 +157,11 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           commit-message: "autofix linters using golangci"
           branch: "fix/${{ env.APP_VERSION }}-lint"
-          title: "Fixed linters"
+          title: "Fixing linters"
           body: "Automatically fixing linters with golangci from GitHub Actions."
           add-paths: |
-            main.go
+            *.go
+            internal/**
 
       - name: Go critical linters check
         id: gocrit
@@ -209,7 +169,7 @@ jobs:
         continue-on-error: true
         run: |
           go install github.com/go-critic/go-critic/cmd/gocritic@latest
-          gocritic check -v -enableAll ./main.go
+          gocritic check -v -enableAll ./...
 
       - name: Go security linters check
         id: gosec
@@ -233,15 +193,15 @@ jobs:
             👤 **User**: ${{ github.actor }}
             
             Parameters:
-            **Update go version**: ${{ github.event.inputs.Update == 'true' && '✅' || '❌' }}
-            **Update dependencies in** `go.mod`: ${{ github.event.inputs.Modules == 'true' && '✅' || '❌' }}
+            **Branch for checkout**: ${{ github.event.inputs.Branch }}
             **Golangci linters check**: ${{ github.event.inputs.Golangci == 'true' && '✅' || '❌' }}
-            **Golangci linters fix in** `main.go`: ${{ github.event.inputs.Fix == 'true' && '✅' || '❌' }}
-            **Create Pull Request**: ${{ github.event.inputs.PR == 'true' && '✅' || '❌' }}
+            **Golangci version**: ${{ github.event.inputs.Ver }}
             **Go critical linters check**: ${{ github.event.inputs.Gocrit == 'true' && '✅' || '❌' }}
             **Go security linters check**: ${{ github.event.inputs.Gosec == 'true' && '✅' || '❌' }}
+            **Golangci linters auto-fix** `./...`: ${{ github.event.inputs.Fix == 'true' && '✅' || '❌' }}
+            **Create Pull Request**: ${{ github.event.inputs.PR == 'true' && '✅' || '❌' }}
 
             Results:
-            ${{ steps.golangci.outcome == 'failure' && '❌' || '✅' }} **Golangci linters check**: ${{ steps.golangci.outcome }}
-            ${{ steps.gocrit.outcome == 'failure' && '❌' || '✅' }} **Go critical linters check**: ${{ steps.gocrit.outcome }}
-            ${{ steps.gosec.outcome == 'failure' && '❌' || '✅' }} **Go security linters check**: ${{ steps.gosec.outcome }}
+            ${{ steps.golangci.outcome == 'success' && '✅' || (steps.golangci.outcome == 'skipped' && '➖' || '❌') }} **Golangci linters check**: ${{ steps.golangci.outcome }}
+            ${{ steps.gocrit.outcome == 'success' && '✅' || (steps.gocrit.outcome == 'skipped' && '➖' || '❌') }} **Go critical linters check**: ${{ steps.gocrit.outcome }}
+            ${{ steps.gosec.outcome == 'success' && '✅' || (steps.gosec.outcome == 'skipped' && '➖' || '❌') }} **Go security linters check**: ${{ steps.gosec.outcome }}

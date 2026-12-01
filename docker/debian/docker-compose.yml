@@ -4,37 +4,26 @@ services:
     container_name: lazyjournal
     restart: unless-stopped
     privileged: true
+    tty: true
+    stdin_open: true
+    # Flags for passing to lazyjournal
+    command: -p /opt
     volumes:
-      # Systemd
+      # Read access to the list of units from systemd
       - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
       - /run/systemd/system:/run/systemd/system:ro
       - /run/systemd/journal/socket:/run/systemd/journal/socket:ro
-      # Journald
+      # Machine identifier for reading journald logs on the host
       - /etc/machine-id:/etc/machine-id:ro
-      # Filesystem
+      # System log files (syslog, messages, etc.)
       - /var/log:/var/log:ro
+      # Custom logs path (optional)
       - /opt:/opt:ro
-      - /home:/home:ro
-      # Docker socket
+      # Reading Docker logs from socket
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      # Read docker logs from filesystem
+      # Reading Docker logs from file system
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       # Kubernetes configuration
       - $HOME/.kube/config:/root/.kube/config:ro
       # Custom lazyjournal configuration (optional)
       # - ./config.yml:/lazyjournal/config.yml:ro
-    environment:
-      # Enable Web mode
-      - TTYD=false
-      - PORT=5555
-      # Credentials for accessing via Web browser (optional)
-      - USERNAME=
-      - PASSWORD=
-      # Flags used (optional)
-      - OPTIONS=
-    # Web mode
-    ports:
-      - 5555:5555
-    # TUI mode
-    tty: true
-    stdin_open: true

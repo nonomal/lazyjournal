@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,9 +33,11 @@ import (
 	"golang.org/x/text/encoding/charmap"
 	winUnicode "golang.org/x/text/encoding/unicode"
 	"gopkg.in/yaml.v3"
+
+	"github.com/Lifailon/lazyjournal/internal/iouring"
 )
 
-var appVersion string = "0.8.6"
+var appVersion string = "0.8.8"
 
 // Структура конфигурации
 type Config struct {
@@ -51,7 +55,9 @@ type Settings struct {
 	TailModeDisable     string `yaml:"tailModeDisable"`
 	TailModeLines       string `yaml:"tailModeLines"`
 	UpdateInterval      string `yaml:"updateInterval"`
+	IgnoreCaseFilter    string `yaml:"ignoreCaseFilter"`
 	MinSymbolFilter     string `yaml:"minSymbolFilter"`
+	DelayFilter         string `yaml:"delayFilter"`
 	TimezoneFilter      string `yaml:"timezoneFilter"`
 	MouseDisable        string `yaml:"mouseDisable"`
 	WrapModeDisable     string `yaml:"wrapModeDisable"`
@@ -63,11 +69,10 @@ type Settings struct {
 	UnitType            string `yaml:"unitType"`
 	JournalField        string `yaml:"journalField"`
 	JournalPriority     string `yaml:"journalPriority"`
-	JournalBoot         string `yaml:"journalBoot"`
+	JournalBootPeriod   string `yaml:"journalBootPeriod"`
 	CustomPath          string `yaml:"customPath"`
-	ColorMode           string `yaml:"colorMode"`
+	ColorModeDisable    string `yaml:"colorModeDisable"`
 	ColorActionsDisable string `yaml:"colorActionsDisable"`
-	DisableFastMode     string `yaml:"disableFastMode"`
 }
 
 // Структура доступных параметров для настройки интерфейса (#37)
@@ -90,38 +95,42 @@ type Interface struct {
 
 // Структура доступных сочетаний клавиш для переопределения (#23)
 type Hotkeys struct {
-	ShowHelp             string `yaml:"showHelp"`
-	ShowManager          string `yaml:"showManager"`
-	SwitchWindow         string `yaml:"switchWindow"`
-	BackSwitchWindows    string `yaml:"backSwitchWindows"`
-	Up                   string `yaml:"up"`
-	QuickUp              string `yaml:"quickUp"`
-	VeryQuickUp          string `yaml:"veryQuickUp"`
-	SwitchFilterMode     string `yaml:"switchFilterMode"`
-	Down                 string `yaml:"down"`
-	QuickDown            string `yaml:"quickDown"`
-	VeryQuickDown        string `yaml:"veryQuickDown"`
-	BackSwitchFilterMode string `yaml:"backSwitchFilterMode"`
-	Left                 string `yaml:"left"`
-	Right                string `yaml:"right"`
-	DisableFilterByDate  string `yaml:"disableFilterByDate"`
-	LoadJournal          string `yaml:"loadJournal"`
-	GoToFilter           string `yaml:"goToFilter"`
-	GoToEnd              string `yaml:"goToEnd"`
-	GoToTop              string `yaml:"goToTop"`
-	TailModeMore         string `yaml:"tailModeMore"`
-	TailModeLess         string `yaml:"tailModeLess"`
-	UpdateIntervalMore   string `yaml:"updateIntervalMore"`
-	UpdateIntervalLess   string `yaml:"updateIntervalLess"`
-	AutoUpdateJournal    string `yaml:"autoUpdateJournal"`
-	UpdateJournal        string `yaml:"updateJournal"`
-	UpdateLists          string `yaml:"updateLists"`
-	SwitchColorMode      string `yaml:"switchColorMode"`
-	SwitchPriority       string `yaml:"switchPriority"`
-	SwitchDockerMode     string `yaml:"switchDockerMode"`
-	SwitchStreamMode     string `yaml:"switchStreamMode"`
-	TimestampShow        string `yaml:"timestampShow"`
-	Exit                 string `yaml:"exit"`
+	ShowHelp               string `yaml:"showHelp"`
+	ShowManager            string `yaml:"showManager"`
+	SwitchWindow           string `yaml:"switchWindow"`
+	BackSwitchWindows      string `yaml:"backSwitchWindows"`
+	Up                     string `yaml:"up"`
+	QuickUp                string `yaml:"quickUp"`
+	VeryQuickUp            string `yaml:"veryQuickUp"`
+	SwitchFilterMode       string `yaml:"switchFilterMode"`
+	Down                   string `yaml:"down"`
+	QuickDown              string `yaml:"quickDown"`
+	VeryQuickDown          string `yaml:"veryQuickDown"`
+	BackSwitchFilterMode   string `yaml:"backSwitchFilterMode"`
+	Left                   string `yaml:"left"`
+	Right                  string `yaml:"right"`
+	DisableFilterByDate    string `yaml:"disableFilterByDate"`
+	LoadJournal            string `yaml:"loadJournal"`
+	GoToFilter             string `yaml:"goToFilter"`
+	GoToEnd                string `yaml:"goToEnd"`
+	GoToTop                string `yaml:"goToTop"`
+	TailModeMore           string `yaml:"tailModeMore"`
+	TailModeLess           string `yaml:"tailModeLess"`
+	UpdateIntervalMore     string `yaml:"updateIntervalMore"`
+	UpdateIntervalLess     string `yaml:"updateIntervalLess"`
+	AutoUpdateJournal      string `yaml:"autoUpdateJournal"`
+	UpdateJournal          string `yaml:"updateJournal"`
+	UpdateLists            string `yaml:"updateLists"`
+	SwitchIgnoreCaseFilter string `yaml:"switchIgnoreCaseFilter"`
+	SwitchColorMode        string `yaml:"switchColorMode"`
+	SwitchPriority         string `yaml:"switchPriority"`
+	SwitchSystemBootPeriod string `yaml:"switchSystemBootPeriod"`
+	SwitchDockerMode       string `yaml:"switchDockerMode"`
+	SwitchStreamMode       string `yaml:"switchStreamMode"`
+	SwitchKubePreviousPods string `yaml:"switchKubePreviousPods"`
+	TimestampShow          string `yaml:"timestampShow"`
+	CopyToClipboard        string `yaml:"copyToClipboard"`
+	Exit                   string `yaml:"exit"`
 }
 
 // Структура с содержимым массива ssh хостов с параметрами подключения
@@ -176,10 +185,9 @@ type App struct {
 	sshMode                bool     // использовать вызов команд (exec.Command) через ssh
 	sshStatus              string   // режим работы (false или имя хоста) для статуса
 	sshOptions             []string // опции для ssh подключения
-	fastMode               bool     // загрузка журналов в горутине (beta mode)
 	testMode               bool     // исключаем вызовы к gocui при тестирование функций
-	colorMode              string   // режим покраски (default/tailspin/bat/disable)
-	colorActionsDisable    bool     // отключить покраску для действий
+	colorModeDisable       bool     // отключить покраску логов
+	colorActionsDisable    bool     // отключить покраску для действий (blue color)
 	mouseSupport           bool     // включение/отключение поддержки мыши
 	wrapSupport            bool     // включение/отключение встроенного переноса строк в окне содержимого логов
 	dockerStreamLogs       bool     // принудительное чтение журналов контейнеров Docker из потоков (по умолчанию, чтение происходит из файловой системы, если есть доступ)
@@ -191,6 +199,7 @@ type App struct {
 	kubernetesContext         string
 	kubernetesNamespace       string
 	kubernetesNamespaceStatus string
+	kubernetesPreviousPods    string
 
 	getOS         string   // название ОС
 	getArch       string   // архитектура процессора
@@ -198,21 +207,28 @@ type App struct {
 	userName      string   // текущее имя пользователя
 	systemDisk    string   // порядковая буква системного диска для Windows
 	userNameArray []string // список всех пользователей
+	userNameSet   map[string]struct{}
+	wordRegexes   sync.Map // cached *regexp.Regexp values used by concurrent coloring
 
-	unitType        string // фильтрация списков системных и пользовательских юнитов по типу (#46)
-	journalField    string // фильтрация списка системных журналов по полю
-	journalPriority string // фильтрация вывода системных и пользовательских журналов по приоритету
-	journalBoot     string // фильтрация вывода системных и пользовательских журналов по порядковому номеру загрузки системы
-	customPath      string // пользовательский путь для поиска логов в файловой системе (#31)
+	unitType              string // фильтрация списков системных и пользовательских юнитов по типу (#46)
+	journalField          string // фильтрация списка системных журналов по полю
+	journalPriority       string // фильтрация вывода системных и пользовательских журналов по приоритету
+	journalBootPeriod     string // фильтрация вывода системных и пользовательских журналов по порядковому номеру загрузки системы
+	journalBootInitial    string // значение периода загрузки системы, переданное через флаг или конфигурацию
+	journalBootInitialSet bool   // признак наличия 4-го состояния периода загрузки системы
+	customPath            string // пользовательский путь для поиска логов в файловой системе (#31)
 
 	selectUnits                  string // название журнала (systemUnits/userUnits/systemJournals/kernelBoot/auditd)
-	selectPath                   string // путь к логам (varlog/customPath/home/descriptor)
+	selectPath                   string // путь к логам (varlog/customPath/descriptor)
 	selectContainerizationSystem string // название системы контейнеризации (docker/compose/podman/kubernetes)
-	selectFilterMode             string // режим фильтрации (default/fuzzy/regex/timestamp)
+	selectFilterMode             string // режим фильтрации (exact/fuzzy/regex/timestamp)
 
 	logViewCount     string   // количество логов для просмотра
 	logUpdateSeconds int      // период фонового обновления журнала
 	secondsChan      chan int // канал для изменения интервала обновления в горутине
+
+	logLoadMutex  sync.Mutex // последовательная загрузка журналов в горутинах
+	logStateMutex sync.Mutex // защита состояния вывода журнала при асинхронной загрузке
 
 	journals           []Journal // список (массив/срез) журналов для отображения
 	maxVisibleServices int       // максимальное количество видимых элементов в окне списка служб
@@ -238,7 +254,8 @@ type App struct {
 	untilFilterText     string    // конец отрезка времени
 	untilFilterDate     time.Time // конец отрезка времени в формате time для проверки
 	limitFilterDate     time.Time // предельное значение для проверки untilFilterDate
-	filterByDateStatus  string    // текстовое значение режима работы фильтра для статуса
+	filterByDateStatus  string    // текстовое значение режима работы фильтра по дате для статуса
+	filterByBootStatus  string    // текстовое значение режима работы фильтра по номеру загрузки системы для статуса
 	timezoneFilter      string    // смещение UTC для фильтрации по дате
 
 	// Текст для фильтрации список журналов
@@ -253,12 +270,20 @@ type App struct {
 	windowWidth  int
 	windowHeight int
 
-	minSymbolFilter  int      // минимальное кол-во символов дли фильтрации вывода
-	filterText       string   // текст для фильтрации записей журнала
-	currentLogLines  []string // набор строк (срез) для хранения журнала без фильтрации
-	filteredLogLines []string // набор строк (срез) для хранения журнала после фильтра
-	logScrollPos     int      // позиция прокрутки для отображаемых строк журнала
-	lastFilterText   string   // фиксируем содержимое последнего ввода текста для фильтрации
+	ignoreCaseFilter    bool          // включить режим игнорирования регистра при фильтрации вывода логов по умолчанию
+	minSymbolFilter     int           // минимальное кол-во символов дли фильтрации вывода
+	filterDebounce      time.Duration // задержка применения фильтра при вводе текста (дебаунс в мс)
+	filterDebounceTimer *time.Timer   // таймер дебаунса фильтра вывода логов
+	filterText          string        // текст для фильтрации вывода логов
+	currentLogLines     []string      // набор строк (срез) для хранения вывода логов без фильтрации
+	filteredLogLines    []string      // набор строк (срез) для хранения вывода логов после фильтрации и до покраски
+	coloredLogLines     []string      // набор строк (срез) для хранения вывода логов после фильтрации и покраски
+	logColored          []bool        // маска покраски (true, если строка уже окрашена)
+	lazyColor           bool          // использовать покраску только видимого окна
+	logScrollPos        int           // позиция прокрутки для отображаемых строк журнала
+	lastFilterText      string        // фиксируем содержимое последнего ввода текста для фильтрации
+	lastFilterMode      string        // фиксируем последний режим фильтрации (для пересчёта при смене режима)
+	logsViewHeight      int           // количество видимых строк, которые умещается в окно отображения логов (для копирования в буфер обмена)
 
 	// Настройка логирования приложения
 	logging     bool
@@ -285,9 +310,10 @@ type App struct {
 	lastContainerizationSystem string
 	lastContainerId            string
 
-	// Фиксируем последнее время загрузки и покраски журнала
+	// Фиксируем последнее время загрузки журнала
 	debugStartTime time.Time
 	debugLoadTime  string
+	// Фиксируем последнее время покраски журнала
 	debugColorTime string
 
 	// Отключение привязки горячих клавиш на время загрузки списка
@@ -324,7 +350,9 @@ var (
 	tailModeDisableDescription   = "Disable streaming of new events (log is loaded once without update)"
 	tailLinesDescription         = "Change the number of log lines to output (range: 200-200000, default: 10K)"
 	updateIntervalDescription    = "Change the update interval of the log output (range: 2-10, default: 5)"
+	ignoreCaseFilterDescription  = "Ignore case when filtering"
 	minSymbolsFilterDescription  = "Minimum number of symbols for filtering output (range: 1-10, default: 3)"
+	delayFilterDescription       = "Debounce delay before filtering during text input (range: 100–2000, default value: 500)"
 	timezoneFilterDescription    = "UTC offset when filtering by date (default: +00:00)"
 	mouseDisableDescription      = "Disable mouse control support"
 	wrapDisableDescription       = "Disable wrap mode in log content"
@@ -337,11 +365,12 @@ var (
 	journalFieldDescription      = "Filter the list of system journals by field, e.g. _UID/_PID/_COMM/_EXE/_CMDLINE (default: SYSLOG_IDENTIFIER)"
 	journalPriorityDescription   = "Filter the log output by priority (available values: debug, info, notice, warning, err, crit, alert, emerg)"
 	journalBootDescription       = "Filter the log output by system boot period, e.g. 0 current or -1 previous (default: all)"
-	pathDescription              = "Custom the path in the file system to search for logs (\"/opt\" in Linux and \"$HOME/Documents\" in Windows by default)"
-	colorModeDescription         = "Highlighting mode for logs (available values: default, tailspin, bat or disable)"
-	commandColorDescription      = "ANSI coloring in command line mode"
-	commandFuzzyDescription      = "Filtering using fuzzy search in command line mode"
-	commandRegexDescription      = "Filtering using regular expression (regexp) in command line mode"
+	pathDescription              = "Custom the file system path for searching logs (the current user's home directory is used by default)"
+	colorDisableDescription      = "Disable log highlighting (ANSI coloring)"
+	commandColorDescription      = "Log highlighting (ANSI coloring) in command-line mode"
+	commandExactDescription      = "Filtering using exact match in command-line mode"
+	commandFuzzyDescription      = "Filtering using fuzzy search in command-line mode"
+	commandRegexDescription      = "Filtering using regular expression (regexp) in command-line mode"
 	sshDescription               = "Connect to a remote host using standard ssh options (e.g. lazyjournal --ssh \"root@192.168.3.100 -p 22\")"
 )
 
@@ -361,12 +390,14 @@ func showHelp() {
 	fmt.Println("    --tail-mode-disable, -d    " + tailModeDisableDescription)
 	fmt.Println("    --tail-lines, -t           " + tailLinesDescription)
 	fmt.Println("    --update-interval, -u      " + updateIntervalDescription)
+	fmt.Println("    --ignore-case-filter, -i   " + ignoreCaseFilterDescription)
 	fmt.Println("    --min-symbols-filter, -F   " + minSymbolsFilterDescription)
+	fmt.Println("    --delay-filter, -y         " + delayFilterDescription)
 	fmt.Println("    --timezone-filter, -T      " + timezoneFilterDescription)
 	fmt.Println("    --mouse-disable, -m        " + mouseDisableDescription)
 	fmt.Println("    --wrap-disable, -w         " + wrapDisableDescription)
-	fmt.Println("    --color-mode, -C           " + colorModeDescription)
-	fmt.Println("    --unit-types, -U            " + unitTypeDescription)
+	fmt.Println("    --color-disable, -C        " + colorDisableDescription)
+	fmt.Println("    --unit-types, -U           " + unitTypeDescription)
 	fmt.Println("    --journal-field, -j        " + journalFieldDescription)
 	fmt.Println("    --journal-priority, -J     " + journalPriorityDescription)
 	fmt.Println("    --journal-boot, -b         " + journalBootDescription)
@@ -377,6 +408,7 @@ func showHelp() {
 	fmt.Println("    --kubernetes-context, -K   " + kubernetesContextDescription)
 	fmt.Println("    --kubernetes-namespace, -n " + namespaceDescription)
 	fmt.Println("    --command-color, -c        " + commandColorDescription)
+	fmt.Println("    --command-exact, -e        " + commandExactDescription)
 	fmt.Println("    --command-fuzzy, -f        " + commandFuzzyDescription)
 	fmt.Println("    --command-regex, -r        " + commandRegexDescription)
 	fmt.Println("    --ssh, -s                  " + sshDescription)
@@ -407,23 +439,24 @@ func showConfig() {
 	fmt.Printf("  tailModeDisable:          %s\n", config.Settings.TailModeDisable)
 	fmt.Printf("  tailModeLines:            %s\n", config.Settings.TailModeLines)
 	fmt.Printf("  updateInterval:           %s\n", config.Settings.UpdateInterval)
+	fmt.Printf("  ignoreCaseFilter:         %s\n", config.Settings.IgnoreCaseFilter)
 	fmt.Printf("  minSymbolFilter:          %s\n", config.Settings.MinSymbolFilter)
+	fmt.Printf("  delayFilter:              %s\n", config.Settings.DelayFilter)
 	fmt.Printf("  timezoneFilter:           %s\n", config.Settings.TimezoneFilter)
 	fmt.Printf("  mouseDisable:             %s\n", config.Settings.MouseDisable)
 	fmt.Printf("  wrapModeDisable:          %s\n", config.Settings.WrapModeDisable)
-	fmt.Printf("  colorMode:                %s\n", config.Settings.ColorMode)
+	fmt.Printf("  colorModeDisable:         %s\n", config.Settings.ColorModeDisable)
 	fmt.Printf("  colorActionsDisable:      %s\n", config.Settings.ColorActionsDisable)
 	fmt.Printf("  unitType:                 %s\n", config.Settings.UnitType)
 	fmt.Printf("  journalField:             %s\n", config.Settings.JournalField)
 	fmt.Printf("  journalPriority:          %s\n", config.Settings.JournalPriority)
-	fmt.Printf("  journalBoot:              %s\n", config.Settings.JournalBoot)
+	fmt.Printf("  journalBootPeriod:        %s\n", config.Settings.JournalBootPeriod)
 	fmt.Printf("  customPath:               %s\n", config.Settings.CustomPath)
 	fmt.Printf("  dockerStreamOnly:         %s\n", config.Settings.DockerStreamOnly)
 	fmt.Printf("  dockerContext:            %s\n", config.Settings.DockerContext)
 	fmt.Printf("  podmanContext:            %s\n", config.Settings.PodmanContext)
 	fmt.Printf("  kubernetesContext:        %s\n", config.Settings.KubernetesContext)
 	fmt.Printf("  kubernetesNamespace:      %s\n", config.Settings.KubernetesNamespace)
-	fmt.Printf("  disableFastMode:          %s\n", config.Settings.DisableFastMode)
 
 	fmt.Println("interface:")
 	fmt.Printf("  SystemLogList:            %s\n", config.Interface.SystemLogList)
@@ -468,11 +501,15 @@ func showConfig() {
 	fmt.Printf("  autoUpdateJournal:        %s\n", config.Hotkeys.AutoUpdateJournal)
 	fmt.Printf("  updateJournal:            %s\n", config.Hotkeys.UpdateJournal)
 	fmt.Printf("  updateLists:              %s\n", config.Hotkeys.UpdateLists)
+	fmt.Printf("  switchIgnoreCaseFilter:   %s\n", config.Hotkeys.SwitchIgnoreCaseFilter)
 	fmt.Printf("  switchColorMode:          %s\n", config.Hotkeys.SwitchColorMode)
 	fmt.Printf("  switchPriority:           %s\n", config.Hotkeys.SwitchPriority)
+	fmt.Printf("  switchSystemBootPeriod:   %s\n", config.Hotkeys.SwitchSystemBootPeriod)
 	fmt.Printf("  switchDockerMode:         %s\n", config.Hotkeys.SwitchDockerMode)
 	fmt.Printf("  switchStreamMode:         %s\n", config.Hotkeys.SwitchStreamMode)
+	fmt.Printf("  switchKubePreviousPods:   %s\n", config.Hotkeys.SwitchKubePreviousPods)
 	fmt.Printf("  timestampShow:            %s\n", config.Hotkeys.TimestampShow)
+	fmt.Printf("  copyToClipboard:          %s\n", config.Hotkeys.CopyToClipboard)
 	fmt.Printf("  exit:                     %s\n", config.Hotkeys.Exit)
 
 	if len(config.Ssh.Hosts) >= 1 {
@@ -484,14 +521,19 @@ func showConfig() {
 	}
 }
 
-func winHomeDocsDir() string {
+func homeDir() string {
 	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+	if err == nil && homeDir != "" {
+		return homeDir
 	}
-	docsDir := filepath.Join(homeDir, "Documents")
-	docsDir = strings.ReplaceAll(docsDir, "\\", "/")
-	return docsDir
+	switch runtime.GOOS {
+	case "windows":
+		return "C:\\Users"
+	case "darwin":
+		return "/Users"
+	default:
+		return "/home"
+	}
 }
 
 // Audit (#18)
@@ -572,13 +614,11 @@ func (app *App) showAudit() {
 				path     string
 			}{
 				{"Program Files", "ProgramFiles"},
-				{"Program Files (x86)", "ProgramFiles86"},
 				{"ProgramData", "ProgramData"},
-				{"/AppData/Local", "AppDataLocal"},
-				{"/AppData/Roaming", "AppDataRoaming"},
+				{"Windows Logs", "WindowsLogs"},
 				{"Custom Path", "WinCustomPath"},
 			}
-			app.customPath = winHomeDocsDir()
+			app.customPath = homeDir()
 			// Создаем группу для ожидания выполнения всех горутин
 			var wg sync.WaitGroup
 			// Мьютекс для безопасного доступа к переменной auditText
@@ -592,9 +632,11 @@ func (app *App) showAudit() {
 					var fullPath string
 					switch {
 					case path.fullPath == "Custom Path":
-						fullPath = "\"" + app.customPath + "\""
+						fullPath = "\"" + strings.ReplaceAll(app.customPath, "\\", "/") + "\""
 					case strings.HasPrefix(path.fullPath, "Program"):
 						fullPath = "\"" + app.systemDisk + ":/" + path.fullPath + "\""
+					case path.fullPath == "Windows Logs":
+						fullPath = "\"" + app.systemDisk + ":/Windows/Logs\""
 					default:
 						fullPath = "\"" + app.systemDisk + ":/Users/" + app.userName + path.fullPath + "\""
 					}
@@ -622,7 +664,7 @@ func (app *App) showAudit() {
 		app.unitType = "service"
 		app.journalField = "SYSLOG_IDENTIFIER"
 		app.journalPriority = "debug"
-		app.journalBoot = "all"
+		app.journalBootPeriod = "all"
 		csCheck := exec.Command("journalctl", "--version")
 		_, err := csCheck.Output()
 		if err == nil {
@@ -687,20 +729,17 @@ func (app *App) showAudit() {
 		}{
 			{"System var logs", "varlog"},
 			{"Custom path", "customPath"},
-			{"Users home logs", "home"},
 			{"Process descriptor logs", "descriptor"},
 		}
 		for _, path := range paths {
-			app.customPath = "/opt/"
+			app.customPath = homeDir()
 			app.loadFiles(path.path)
 			lenLogFiles := strconv.Itoa(len(app.logfiles))
 			switch path.path {
 			case "varlog":
 				path.path = "/var/log/"
 			case "customPath":
-				path.path = "/opt/"
-			case "home":
-				path.path = "/home/"
+				path.path = homeDir()
 			}
 			auditText = append(auditText,
 				"  - name: "+path.name,
@@ -773,7 +812,9 @@ func (app *App) showAudit() {
 				// Преобразуем байты в строку и обрезаем пробелы
 				csVersion := strings.TrimSpace(string(output))
 				// Удаляем текст до номера версии
-				csVersion = strings.Split(csVersion, "Version: v")[1]
+				if versionParts := strings.Split(csVersion, "Version: v"); len(versionParts) > 1 {
+					csVersion = versionParts[1]
+				}
 				// Забираем первую строку
 				csVersion = strings.Split(csVersion, "\n")[0]
 				auditText = append(auditText, "    version: "+csVersion)
@@ -831,7 +872,9 @@ func (app *App) showAudit() {
 			if err == nil {
 				auditText = append(auditText, "    installed: true")
 				csVersion := strings.TrimSpace(string(output))
-				csVersion = strings.Split(csVersion, "version ")[1]
+				if versionParts := strings.Split(csVersion, "version "); len(versionParts) > 1 {
+					csVersion = versionParts[1]
+				}
 				csVersion = strings.Split(csVersion, ", ")[0]
 				auditText = append(auditText, "    version: "+csVersion)
 				cmd := exec.Command(
@@ -866,42 +909,55 @@ func (app *App) showAudit() {
 	}
 }
 
-// Объявляем конфигурацию
+// Конфигурация приложения
 var config Config
 
-// Читаем конфигурацию
+// Читаем конфигурацию по приоритету
 func (config *Config) getConfig() (string, error) {
-	// Читаем файл конфигурации из текущего каталога
+	var configPath string
+	var configData []byte
+	// 1. Из текущего каталога
 	currentDir, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	configPath := filepath.Join(currentDir, "config.yml")
-	configData, err := os.ReadFile(configPath)
-	if err != nil {
-		// Из каталога с исполняемым файлом
-		execDir, err := os.Executable()
-		if err != nil {
-			return "", err
-		}
-		configPath = filepath.Join(execDir, "config.yml")
-		configData, err = os.ReadFile(configPath)
-		if err != nil {
-			// Из каталога ~/.config/lazyjournal/
-			homePath, _ := os.UserHomeDir()
-			configPath = filepath.Join(homePath, ".config", "lazyjournal", "config.yml")
-			configData, err = os.ReadFile(configPath)
-			if err != nil {
-				return configPath, ErrConfigNotFound
-			}
-		}
+	configPath = filepath.Join(currentDir, "config.yml")
+	if configData, err = os.ReadFile(configPath); err == nil {
+		return config.parseConfig(configData, configPath)
 	}
-	// Парсим yaml конфигурации
-	err = yaml.Unmarshal(configData, &config)
+	// 2. Из каталога с исполняемым файлом
+	execPath, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	configPath = filepath.Join(filepath.Dir(execPath), "config.yml")
+	configData, err = os.ReadFile(configPath)
+	if err == nil {
+		return config.parseConfig(configData, configPath)
+	}
+	// 3. Из каталога etc для RHEL/CentOS/Fedora (#71)
+	configPath = "/etc/lazyjournal/config.yml"
+	if configData, err = os.ReadFile(configPath); err == nil {
+		return config.parseConfig(configData, configPath)
+	}
+	// 4. Из домашнего каталога с конфигурациями текущего пользователя: ~/.config/lazyjournal/config.yml
+	homePath, _ := os.UserHomeDir()
+	configPath = filepath.Join(homePath, ".config", "lazyjournal", "config.yml")
+	configData, err = os.ReadFile(configPath)
+	if err == nil {
+		return config.parseConfig(configData, configPath)
+	}
+	// Default
+	return configPath, ErrConfigNotFound
+}
+
+// Парсинг конфигурации в формате YAML
+func (config *Config) parseConfig(configData []byte, configPath string) (string, error) {
+	err := yaml.Unmarshal(configData, config)
 	if err != nil {
 		return configPath, fmt.Errorf("%w: %w", ErrYamlSyntax, err)
 	}
-	return configPath, err
+	return configPath, nil
 }
 
 func (app *App) setupLogging() {
@@ -946,6 +1002,8 @@ var (
 	syslogUnitRegex = regexp.MustCompile(`^[a-zA-Z-_.]+\[\d+\]:$`)
 	// Находим символы покраски для их удаления
 	ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	// Дата в названии файла: DD.MM.YYYY HH:MM
+	dateNameRegex = regexp.MustCompile(`\d{2}\.\d{2}\.\d{4}\s\d{2}:\d{2}`)
 )
 
 // Ошибки
@@ -977,22 +1035,6 @@ var mapColorFromConfig = map[string]gocui.Attribute{
 	"white":   gocui.ColorWhite,
 }
 
-// Карта для хранения сокращенных значений количества логов для статуса
-var logViewCountMap = map[string]string{
-	"200":    "200",
-	"500":    "500",
-	"1000":   "1K",
-	"5000":   "5K",
-	"10000":  "10K",
-	"20000":  "20K",
-	"30000":  "30K",
-	"40000":  "40K",
-	"50000":  "50K",
-	"100000": "100K",
-	"150000": "150K",
-	"200000": "200K",
-}
-
 // Функция получения списка всех доступных полей в журналах или списка загрузкок системы для проверки значения флага
 func (app *App) journalCheck(mode string) ([]string, error) {
 	var flag string
@@ -1006,40 +1048,63 @@ func (app *App) journalCheck(mode string) ([]string, error) {
 	case "boots":
 		flag = "--list-boots"
 	}
-	var cmd *exec.Cmd
-	if app.sshMode {
-		cmd = exec.Command(
-			"ssh", append(app.sshOptions,
-				cli, "--no-pager", flag,
-			)...)
-	} else {
-		cmd = exec.Command(
-			cli, "--no-pager", flag)
-	}
+	cmd := app.sshExec(context.TODO(), cli, "--no-pager", flag)
 	output, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("%s", string(output))
+		return nil, fmt.Errorf("%s: %w", string(output), err)
 	} else {
 		return strings.Split(strings.TrimSpace(string(output)), "\n"), nil
 	}
+}
+
+// ---------------------------------------- ssh ----------------------------------------
+
+// Экранирует аргумент для безопасной передачи в удаленную оболочку через ssh
+func shellQuote(arg string) string {
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
+// Функция формирования команды для локального выполнения или через ssh
+func sshExec(ctx context.Context, sshMode bool, sshOptions []string, name string, args ...string) *exec.Cmd {
+	if !sshMode {
+		if ctx != nil {
+			return exec.CommandContext(ctx, name, args...)
+		}
+		return exec.Command(name, args...)
+	}
+	// Экранируем аргументы удаленной команды, чтобы ssh не терял пробелы и glob-символы
+	remoteArgs := make([]string, 0, len(args)+1)
+	remoteArgs = append(remoteArgs, shellQuote(name))
+	for _, arg := range args {
+		remoteArgs = append(remoteArgs, shellQuote(arg))
+	}
+	// Копируем опции ssh, чтобы append не изменял общий массив
+	sshArgs := make([]string, 0, len(sshOptions)+1)
+	sshArgs = append(sshArgs, sshOptions...)
+	sshArgs = append(sshArgs, strings.Join(remoteArgs, " "))
+	if ctx != nil {
+		return exec.CommandContext(ctx, "ssh", sshArgs...)
+	}
+	return exec.Command("ssh", sshArgs...)
+}
+
+// Обертка для sshExec с параметрами подключения текущего приложения
+func (app *App) sshExec(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return sshExec(ctx, app.sshMode, app.sshOptions, name, args...)
 }
 
 // Функция для опредиления название удаленной системы с timeout в 5 секунд
 func remoteGetOS(sshOptions []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		"ssh", append(
-			sshOptions, "uname", "-s",
-		)...)
+	cmd := sshExec(ctx, true, sshOptions, "uname", "-s")
 	cmd.WaitDelay = 5 * time.Second
 	// Извлекаем комбинированный вывод (захватываем stdout и stderr) для вывода ошибки подключения
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("%s", strings.TrimSpace(string(output)))
+		return "", fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
 	} else {
-		return strings.ToLower(string(output)), nil
+		return strings.ToLower(strings.TrimSpace(string(output))), nil
 	}
 }
 
@@ -1052,7 +1117,6 @@ func runGoCui(mock bool) {
 	// Инициализация значений по умолчанию + компиляция регулярных выражений для покраски
 	app := &App{
 		sshMode:                 false,
-		fastMode:                true,
 		testMode:                false,
 		mouseSupport:            true,
 		wrapSupport:             true,
@@ -1062,6 +1126,7 @@ func runGoCui(mock bool) {
 		podmanContext:           "nil",
 		kubernetesContext:       "default",
 		kubernetesNamespace:     "all",
+		kubernetesPreviousPods:  "current",
 		startServices:           0, // начальная позиция списка юнитов
 		selectedJournal:         0, // начальный индекс выбранного журнала
 		startFiles:              0,
@@ -1070,7 +1135,7 @@ func runGoCui(mock bool) {
 		selectedDockerContainer: 0,
 		debugLoadTime:           "0s",
 		debugColorTime:          "0s",
-		selectFilterMode:        "default",
+		selectFilterMode:        "exact",
 		timestampFilterView:     false,
 		sinceDateFilterMode:     false,
 		untilDateFilterMode:     false,
@@ -1091,6 +1156,7 @@ func runGoCui(mock bool) {
 		backCurrentView:         false,
 		dockerCompose:           "docker compose",
 		uniquePrefixColorMap:    make(map[string]string),
+		userNameSet:             make(map[string]struct{}),
 	}
 
 	// Значения по умолчанию
@@ -1103,23 +1169,6 @@ func runGoCui(mock bool) {
 	// Определяем используемую ОС (linux/darwin/*bsd/windows) и архитектуру
 	app.getOS = runtime.GOOS
 	app.getArch = runtime.GOARCH
-	var composeVer *exec.Cmd
-	// Проверяем установку compose как плагин docker или docker-compose
-	if app.sshMode {
-		composeVer = exec.Command(
-			"ssh", append(app.sshOptions,
-				"docker", "compose", "version",
-			)...)
-	} else {
-		composeVer = exec.Command(
-			"docker", "compose", "version",
-		)
-	}
-	_, composeErr := composeVer.Output()
-	if composeErr != nil {
-		app.dockerCompose = "docker-compose"
-	}
-
 	// Аргументы
 	help := flag.Bool("help", false, helpDescription)
 	flag.BoolVar(help, "h", false, helpDescription)
@@ -1138,16 +1187,20 @@ func runGoCui(mock bool) {
 	flag.StringVar(tailFlag, "t", "10000", tailLinesDescription)
 	updateFlag := flag.Int("update-interval", 5, updateIntervalDescription)
 	flag.IntVar(updateFlag, "u", 5, updateIntervalDescription)
+	ignoreCaseFilterFlag := flag.Bool("ignore-case-filter", false, ignoreCaseFilterDescription)
+	flag.BoolVar(ignoreCaseFilterFlag, "i", false, ignoreCaseFilterDescription)
 	minSymbolFilterFlag := flag.Int("min-symbols-filter", 3, minSymbolsFilterDescription)
 	flag.IntVar(minSymbolFilterFlag, "F", 3, minSymbolsFilterDescription)
+	delayFilterFlag := flag.Int("delay-filter", 500, delayFilterDescription)
+	flag.IntVar(delayFilterFlag, "y", 500, delayFilterDescription)
 	timezoneFilterFlag := flag.String("timezone-filter", "+00:00", timezoneFilterDescription)
 	flag.StringVar(timezoneFilterFlag, "T", "+00:00", timezoneFilterDescription)
 	mouseDisable := flag.Bool("mouse-disable", false, mouseDisableDescription)
 	flag.BoolVar(mouseDisable, "m", false, mouseDisableDescription)
 	wrapModeDisable := flag.Bool("wrap-disable", false, wrapDisableDescription)
 	flag.BoolVar(wrapModeDisable, "w", false, wrapDisableDescription)
-	colorModeFlag := flag.String("color-mode", "default", colorModeDescription)
-	flag.StringVar(colorModeFlag, "C", "default", colorModeDescription)
+	colorDisableFlag := flag.Bool("color-disable", false, colorDisableDescription)
+	flag.BoolVar(colorDisableFlag, "C", false, colorDisableDescription)
 	// Специфические настройки
 	unitTypeFlag := flag.String("unit-types", "service", unitTypeDescription)
 	flag.StringVar(unitTypeFlag, "U", "service", unitTypeDescription)
@@ -1169,9 +1222,11 @@ func runGoCui(mock bool) {
 	flag.StringVar(kubernetesContextFlag, "K", "default", kubernetesContextDescription)
 	kubernetesNamespaceFlag := flag.String("kubernetes-namespace", "all", namespaceDescription)
 	flag.StringVar(kubernetesNamespaceFlag, "n", "all", namespaceDescription)
-	// cli
+	// cli (command-line mode)
 	commandColor := flag.Bool("command-color", false, commandColorDescription)
 	flag.BoolVar(commandColor, "c", false, commandColorDescription)
+	commandExact := flag.String("command-exact", "", commandExactDescription)
+	flag.StringVar(commandExact, "e", "", commandExactDescription)
 	commandFuzzy := flag.String("command-fuzzy", "", commandFuzzyDescription)
 	flag.StringVar(commandFuzzy, "f", "", commandFuzzyDescription)
 	commandRegex := flag.String("command-regex", "", commandRegexDescription)
@@ -1209,6 +1264,29 @@ func runGoCui(mock bool) {
 		fmt.Println(errConfig)
 	}
 
+	// Включаем режим ssh до проверки флагов journald,
+	// чтобы проверки (unit-types/journal-field/journal-boot) выполнялись на удаленном хосте
+	commandLineMode := *commandColor || *commandExact != "" || *commandFuzzy != "" || *commandRegex != ""
+	if !commandLineMode {
+		if *sshModeFlag != "" {
+			options := strings.Fields(*sshModeFlag)
+			app.sshOptions = options
+			remoteOS, err := remoteGetOS(app.sshOptions)
+			if err != nil {
+				app.sshMode = false
+				app.sshStatus = "false"
+				app.getOS = runtime.GOOS
+			} else {
+				app.sshMode = true
+				// Забираем только название хоста в статус
+				app.sshStatus = options[0]
+				app.getOS = remoteOS
+			}
+		} else {
+			app.sshStatus = "false"
+		}
+	}
+
 	// Берем значение из конфигурации, если значение в конфигурации не пустое и значение флага по умолчанию
 	if config.Settings.LoggingEnable != "" && !*loggingFlag {
 		// Проверяем значение в конфигурации
@@ -1234,7 +1312,6 @@ func runGoCui(mock bool) {
 	// Включаем логирование
 	if *loggingFlag {
 		app.setupLogging()
-		defer app.loggingFile.Close()
 	}
 
 	// -d/tail-mode-disable
@@ -1262,6 +1339,9 @@ func runGoCui(mock bool) {
 		if *tailFlag != config.Settings.TailModeLines {
 			// Если ошибка в флаге, возвращяем ошибку
 			fmt.Println("Available values for tail mode: 200, 500, 1000, 5000, 10000, 20000, 30000, 40000, 50000, 100000, 150000 or 200000 (default: 10K lines)")
+			if app.loggingFile != nil {
+				_ = app.loggingFile.Close()
+			}
 			os.Exit(1)
 		} else {
 			// Если ошибка в конфигурации (или значение не задано), задаем значение по умолчанию
@@ -1284,10 +1364,24 @@ func runGoCui(mock bool) {
 		updateIntervalInt, err := strconv.Atoi(config.Settings.UpdateInterval)
 		if err == nil && *updateFlag != updateIntervalInt {
 			fmt.Println("Valid range: 2-10 (default: 5 seconds)")
+			if app.loggingFile != nil {
+				_ = app.loggingFile.Close()
+			}
 			os.Exit(1)
 		} else {
 			app.logUpdateSeconds = 5
 		}
+	}
+
+	// -i/--ignore-case-filter (#94)
+	if config.Settings.IgnoreCaseFilter != "" && !*ignoreCaseFilterFlag {
+		if strings.EqualFold(config.Settings.IgnoreCaseFilter, "true") {
+			*ignoreCaseFilterFlag = true
+		}
+	}
+
+	if *ignoreCaseFilterFlag {
+		app.ignoreCaseFilter = true
 	}
 
 	// -F/--min-symbols-filter
@@ -1305,9 +1399,36 @@ func runGoCui(mock bool) {
 		minSymbolFilterInt, err := strconv.Atoi(config.Settings.MinSymbolFilter)
 		if err == nil && *minSymbolFilterFlag != minSymbolFilterInt {
 			fmt.Println("Valid range: 1-10 (default: 3 symbols)")
+			if app.loggingFile != nil {
+				_ = app.loggingFile.Close()
+			}
 			os.Exit(1)
 		} else {
 			app.minSymbolFilter = 3
+		}
+	}
+
+	// -y/--delay-filter (#91)
+	if config.Settings.DelayFilter != "" && *delayFilterFlag == 500 {
+		delayFilterInt, err := strconv.Atoi(config.Settings.DelayFilter)
+		if err == nil {
+			delayFilterFlag = &delayFilterInt
+		}
+	}
+
+	// Проверяем значение флага --delay-filter на валидность (задержка дебаунса фильтра в мс)
+	if *delayFilterFlag >= 100 && *delayFilterFlag <= 2000 {
+		app.filterDebounce = time.Duration(*delayFilterFlag) * time.Millisecond
+	} else {
+		delayFilterInt, err := strconv.Atoi(config.Settings.DelayFilter)
+		if err == nil && *delayFilterFlag != delayFilterInt {
+			fmt.Println("Valid range: 100-2000 (default: 500 milliseconds)")
+			if app.loggingFile != nil {
+				_ = app.loggingFile.Close()
+			}
+			os.Exit(1)
+		} else {
+			app.filterDebounce = 500 * time.Millisecond
 		}
 	}
 
@@ -1346,21 +1467,15 @@ func runGoCui(mock bool) {
 		app.wrapSupport = false
 	}
 
-	// -C/--color-mode
-	if config.Settings.ColorMode != "" && *colorModeFlag == "default" {
-		colorModeFlag = &config.Settings.ColorMode
+	// -C/--color-disable
+	if config.Settings.ColorModeDisable != "" && !*colorDisableFlag {
+		if strings.EqualFold(config.Settings.ColorModeDisable, "true") {
+			*colorDisableFlag = true
+		}
 	}
 
-	switch *colorModeFlag {
-	case "default", "tailspin", "bat", "disable":
-		app.colorMode = *colorModeFlag
-	default:
-		if *colorModeFlag != config.Settings.ColorMode {
-			fmt.Println("Available values for color mode: default, tailspin, bat or disable")
-			os.Exit(1)
-		} else {
-			app.colorMode = "default"
-		}
+	if *colorDisableFlag {
+		app.colorModeDisable = true
 	}
 
 	if config.Settings.ColorActionsDisable != "" {
@@ -1401,7 +1516,7 @@ func runGoCui(mock bool) {
 	}
 
 	// Проверяем значение флага -j/--journal-field на валидность и возвращяем список существующих полей
-	if app.journalBoot != "SYSLOG_IDENTIFIER" {
+	if app.journalField != "SYSLOG_IDENTIFIER" {
 		fieldList, fieldErr := app.journalCheck("fields")
 		if fieldErr == nil {
 			if !slices.Contains(fieldList, app.journalField) {
@@ -1433,14 +1548,22 @@ func runGoCui(mock bool) {
 	}
 
 	// -b/--journal-boot
-	if config.Settings.JournalBoot != "" && *journalBootFlag == "all" {
-		app.journalBoot = config.Settings.JournalBoot
-	} else {
-		app.journalBoot = *journalBootFlag
-	}
+	// Приоритет у переданного флага, или берем значение из конфигурации
+	bootFlagPassed := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "journal-boot" || f.Name == "b" {
+			bootFlagPassed = true
+		}
+	})
+	app.journalBootPeriod = resolveJournalBoot(bootFlagPassed, *journalBootFlag, config.Settings.JournalBootPeriod)
+	// Запоминаем исходное значение для 4-го состояния цикла хоткея (без дублей all/0/-1)
+	app.journalBootInitial = app.journalBootPeriod
+	app.journalBootInitialSet = app.journalBootPeriod != "all" &&
+		app.journalBootPeriod != "0" &&
+		app.journalBootPeriod != "-1"
 
 	// Проверяем значение флага -b/--journal-boot на валидность и возвращяем список загрузок системы
-	if app.journalBoot != "all" {
+	if app.journalBootPeriod != "all" {
 		bootsList, bootsErr := app.journalCheck("boots")
 		if bootsErr == nil {
 			// Переварачиваем массив
@@ -1448,11 +1571,15 @@ func runGoCui(mock bool) {
 			// Извлекаем номера загрузок в новый массив для проверки переданного значения
 			bootNumbers := make([]string, 0, len(bootsList))
 			for _, line := range bootsList {
-				bootNumber := strings.Fields(line)[0]
+				fields := strings.Fields(line)
+				if len(fields) == 0 {
+					continue
+				}
+				bootNumber := fields[0]
 				bootNumbers = append(bootNumbers, bootNumber)
 			}
-			if !slices.Contains(bootNumbers, app.journalBoot) {
-				fmt.Println("Boot number " + app.journalBoot + " not found")
+			if !slices.Contains(bootNumbers, app.journalBootPeriod) {
+				fmt.Println("Boot number " + app.journalBootPeriod + " not found")
 				fmt.Println("Available list boots:")
 				for _, line := range bootsList {
 					fmt.Println(line)
@@ -1479,11 +1606,7 @@ func runGoCui(mock bool) {
 			fmt.Println("Invalid custom path for " + app.getOS + ": " + *pathFlag)
 			os.Exit(1)
 		} else {
-			if app.getOS == "windows" {
-				app.customPath = winHomeDocsDir()
-			} else {
-				app.customPath = "/opt"
-			}
+			app.customPath = homeDir()
 		}
 	}
 
@@ -1506,11 +1629,11 @@ func runGoCui(mock bool) {
 		} else {
 			// Пробуем прочитать имя первого элемента (проверить список файлов/директорий)
 			_, err = f.Readdirnames(1)
-			f.Close()
+			_ = f.Close()
 			if err != nil {
 				app.dockerStreamLogsStatus = app.dockerStreamMode
 			} else {
-				app.dockerStreamLogsStatus = "json-file"
+				app.dockerStreamLogsStatus = "json"
 			}
 		}
 	}
@@ -1550,24 +1673,9 @@ func runGoCui(mock bool) {
 		app.kubernetesNamespace = "--namespace=" + *kubernetesNamespaceFlag
 	}
 
-	// Fast mode (demo)
-	if config.Settings.DisableFastMode != "" {
-		if strings.EqualFold(config.Settings.DisableFastMode, "true") {
-			app.fastMode = false
-		}
-	}
-
-	// Определяем режим фильтрации по времени для статуса
-	switch {
-	case app.sinceDateFilterMode && !app.untilDateFilterMode:
-		app.filterByDateStatus = "since only"
-	case !app.sinceDateFilterMode && app.untilDateFilterMode:
-		app.filterByDateStatus = "until only"
-	case app.sinceDateFilterMode && app.untilDateFilterMode:
-		app.filterByDateStatus = "since and until"
-	case !app.sinceDateFilterMode && !app.untilDateFilterMode:
-		app.filterByDateStatus = "false"
-	}
+	// Определяем режимы фильтрации для статуса
+	app.setStatusDateFilter()
+	app.setStatusBootFilter()
 
 	// Определяем списки в панелях по умолчанию при запуске интерфейса (#37)
 
@@ -1579,7 +1687,7 @@ func runGoCui(mock bool) {
 	}
 
 	switch config.Interface.FileLogList {
-	case "customPath", "home", "descriptor":
+	case "customPath", "descriptor":
 		app.selectPath = config.Interface.FileLogList
 	default:
 		app.selectPath = "varlog"
@@ -1699,54 +1807,42 @@ func runGoCui(mock bool) {
 		userName := strings.Split(line, ":")
 		if len(userName) > 0 {
 			app.userNameArray = append(app.userNameArray, userName[0])
+			app.userNameSet[userName[0]] = struct{}{}
 		}
 	}
 
-	// Обработка фильтрации с неточным поиском в режиме командной строки
-	if *commandFuzzy != "" {
+	// В режимах командной строки стандартный ввод (stdin) считывается однократно.
+	// Фильтрация и раскрашивание объединены в единый потоковый конвейер.
+	switch {
+	case *commandExact != "":
+		app.commandLineExact(*commandExact, *commandColor)
+		return
+	case *commandFuzzy != "":
 		app.commandLineFuzzy(*commandFuzzy, *commandColor)
-	}
-
-	// Обработка фильтрации с поддержкой регулярных выражений в режиме командной строки
-	if *commandRegex != "" {
-		filter := strings.ToLower(*commandRegex)
-		// Добавляем флаг для нечувствительности к регистру по умолчанию
-		filter = "(?i)" + filter
+		return
+	case *commandRegex != "":
 		// Компилируем и проверяем регулярное выражение
-		regex, err := regexp.Compile(filter)
+		regex, err := compileFilterRegex(*commandRegex, app.ignoreCaseFilter)
 		if err != nil {
 			fmt.Println("Regular expression syntax error")
 			os.Exit(1)
 		}
 		app.commandLineRegex(regex, *commandColor)
-	}
-
-	// Обработка покраски вывода в режиме командной строки
-	if *commandColor {
+		return
+	case *commandColor:
 		app.commandLineColor(false)
+		return
 	}
 
-	if *commandColor || *commandFuzzy != "" || *commandRegex != "" {
-		os.Exit(0)
-	}
+	// Включаем режим ssh и заполняем параметры (включая sudo и другие стандартные опции ssh подключения)
+	// Инициализация выполняется до проверки флагов journald
 
-	// Включаем режим ssh и заполняем параметры (включая sudo и другие стандартные опции ssh подключения, например, порт)
-	if *sshModeFlag != "" {
-		options := strings.Split(*sshModeFlag, " ")
-		app.sshOptions = append(app.sshOptions, options...)
-		remoteOS, err := remoteGetOS(app.sshOptions)
-		if err != nil {
-			app.sshMode = false
-			app.sshStatus = "false"
-			app.getOS = runtime.GOOS
-		} else {
-			app.sshMode = true
-			// Забираем только название хоста в статус
-			app.sshStatus = options[0]
-			app.getOS = remoteOS
-		}
-	} else {
-		app.sshStatus = "false"
+	// This probe is only needed by the TUI. Keeping it out of command-line mode
+	// avoids starting Docker while processing piped input.
+	composeVer := app.sshExec(context.TODO(), "docker", "compose", "version")
+	_, composeErr := composeVer.Output()
+	if composeErr != nil {
+		app.dockerCompose = "docker-compose"
 	}
 
 	// Создаем GUI
@@ -1817,7 +1913,7 @@ func runGoCui(mock bool) {
 		}
 		g.Update(func(g *gocui.Gui) error {
 			selectedVarLog.Clear()
-			fmt.Fprintln(selectedVarLog, "Searching log files...")
+			_, _ = fmt.Fprintln(selectedVarLog, "Searching log files...")
 			selectedVarLog.Highlight = false
 			return nil
 		})
@@ -1927,8 +2023,6 @@ func (app *App) layout(g *gocui.Gui) error {
 			v.Title = " < System var logs (0) > "
 		case "customPath":
 			v.Title = " < Custom path - " + app.customPath + " (0) > "
-		case "home":
-			v.Title = " < Users home logs (0) > "
 		case "descriptor":
 			v.Title = " < Process descriptor logs (0) > "
 		}
@@ -1972,7 +2066,7 @@ func (app *App) layout(g *gocui.Gui) error {
 		if !errors.Is(err, gocui.ErrUnknownView) {
 			return err
 		}
-		v.Title = "Filter (Default)"
+		v.Title = "Filter (Exact)"
 		v.Editable = true                         // включить окно редактируемым для ввода текста
 		v.Editor = app.createFilterEditor("logs") // редактор для обработки ввода
 		v.Wrap = true
@@ -1993,11 +2087,11 @@ func (app *App) layout(g *gocui.Gui) error {
 		v.FgColor = app.selectedBackgroundColor
 		// Заполняем окно стрелками
 		_, viewHeight := v.Size()
-		fmt.Fprintln(v, "▲")
+		_, _ = fmt.Fprintln(v, "▲")
 		for i := 1; i < viewHeight-1; i++ {
-			fmt.Fprintln(v, " ")
+			_, _ = fmt.Fprintln(v, " ")
 		}
-		fmt.Fprintln(v, "▼")
+		_, _ = fmt.Fprintln(v, "▼")
 	}
 
 	// Окно для вывода записей выбранного журнала (maxX-2 для отступа скролла и 8 для продолжения углов)
@@ -2019,31 +2113,9 @@ func (app *App) layout(g *gocui.Gui) error {
 			return err
 		}
 		v.Frame = false // Отключаем рамку для статуса
+		v.BgColor = app.backgroundColor
 		v.FgColor = app.foregroundColor
-		fmt.Fprintf(v,
-			" Tail mode: \033[32m%t\033[0m (\033[32m%s\033[0m lines) | "+
-				"Update interval: \033[32m%d\033[0m sec | "+
-				"Color mode: \033[32m%s\033[0m | "+
-				"Filter by date: \033[32m%s\033[0m | "+
-				"Filter by priority/boot: \033[32m%s\033[0m/\033[32m%s\033[0m | "+
-				"Show timestamp: \033[32m%t\033[0m \n "+
-				"SSH mode: \033[32m%s\033[0m | "+
-				"Docker mode/context: \033[32m%s\033[0m/\033[32m%s\033[0m | "+
-				"Kubernetes context/namespace: \033[32m%s\033[0m/\033[32m%s\033[0m",
-			app.autoScroll,
-			logViewCountMap[app.logViewCount],
-			app.logUpdateSeconds,
-			app.colorMode,
-			app.filterByDateStatus,
-			app.journalPriority,
-			app.journalBoot,
-			app.timestampDocker,
-			app.sshStatus,
-			app.dockerStreamLogsStatus,
-			app.dockerContext,
-			app.kubernetesContext,
-			app.kubernetesNamespaceStatus,
-		)
+		app.renderStatus(v)
 	}
 
 	// Включение курсора в режиме фильтра и отключение в остальных окнах
@@ -2061,8 +2133,7 @@ func (app *App) layout(g *gocui.Gui) error {
 
 // Функция для удаления ANSI-символов покраски
 func removeANSI(input string) string {
-	ansiEscapeRegex := regexp.MustCompile(`\033\[[0-9;]*m`)
-	return ansiEscapeRegex.ReplaceAllString(input, "")
+	return ansiEscape.ReplaceAllString(input, "")
 }
 
 // Функция для извлечения даты из строки для списка загрузок ядра
@@ -2070,6 +2141,9 @@ func parseDateFromName(name string) time.Time {
 	cleanName := removeANSI(name)
 	dateFormat := "02.01.2006 15:04:05"
 	// Извлекаем дату, начиная с 22-го символа (после дефиса)
+	if len(cleanName) < 22 {
+		return time.Time{}
+	}
 	parsedDate, _ := time.Parse(dateFormat, cleanName[22:])
 	return parsedDate
 }
@@ -2078,17 +2152,7 @@ func parseDateFromName(name string) time.Time {
 func (app *App) loadServices(journalName string) {
 	app.journals = nil
 	// Проверка, что в системе установлена и поддерживается утилита journalctl
-	var checkJournald *exec.Cmd
-	if app.sshMode {
-		checkJournald = exec.Command(
-			"ssh", append(app.sshOptions,
-				"journalctl", "--version",
-			)...)
-	} else {
-		checkJournald = exec.Command(
-			"journalctl", "--version",
-		)
-	}
+	checkJournald := app.sshExec(context.TODO(), "journalctl", "--version")
 	// Проверяем на ошибки (очищаем список служб, отключаем курсор и выводим ошибку)
 	if app.logging {
 		slog.Info(checkJournald.String(), "action", "Check the binary")
@@ -2100,7 +2164,7 @@ func (app *App) loadServices(journalName string) {
 		app.journalListFrameColor = app.errorColor
 		vError.FrameColor = app.journalListFrameColor
 		vError.Highlight = false
-		fmt.Fprintln(vError, "\033[31msystemd-journald not supported\033[0m")
+		_, _ = fmt.Fprintln(vError, "\033[31msystemd-journald not supported\033[0m")
 		return
 	}
 	if err != nil && app.testMode {
@@ -2116,28 +2180,12 @@ func (app *App) loadServices(journalName string) {
 		// (1) Получаем список всех юнитов со статусом работы через systemctl в формате JSON
 		var unitsList *exec.Cmd
 		var unitTypeFlag = "--type=" + app.unitType // "service,timer,scope,socket,mount" (default: service)
-		if app.sshMode {
-			if journalName == "systemUnits" {
-				unitsList = exec.Command(
-					"ssh", append(app.sshOptions,
-						"systemctl", "list-units", "--all", unitTypeFlag, "--no-legend", "--no-pager", "--output=json",
-					)...)
-			} else {
-				unitsList = exec.Command(
-					"ssh", append(app.sshOptions,
-						"systemctl", "--user", "list-units", "--all", unitTypeFlag, "--no-legend", "--no-pager", "--output=json",
-					)...)
-			}
+		if journalName == "systemUnits" {
+			unitsList = app.sshExec(context.TODO(),
+				"systemctl", "list-units", "--all", unitTypeFlag, "--no-legend", "--no-pager", "--output=json")
 		} else {
-			if journalName == "systemUnits" {
-				unitsList = exec.Command(
-					"systemctl", "list-units", "--all", unitTypeFlag, "--no-legend", "--no-pager", "--output=json",
-				)
-			} else {
-				unitsList = exec.Command(
-					"systemctl", "--user", "list-units", "--all", unitTypeFlag, "--no-legend", "--no-pager", "--output=json",
-				)
-			}
+			unitsList = app.sshExec(context.TODO(),
+				"systemctl", "--user", "list-units", "--all", unitTypeFlag, "--no-legend", "--no-pager", "--output=json")
 		}
 		if app.logging {
 			var logSource string
@@ -2156,7 +2204,7 @@ func (app *App) loadServices(journalName string) {
 				app.journalListFrameColor = app.errorColor
 				vError.FrameColor = app.journalListFrameColor
 				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[31mAccess denied in systemd via systemctl\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mAccess denied in systemd via systemctl\033[0m")
 				return
 			}
 			v, _ := app.gui.View("services")
@@ -2194,17 +2242,8 @@ func (app *App) loadServices(journalName string) {
 			}
 		}
 		// (2) Получаем список всех юнит-файлов для извлечения статуса автозагрузки и отключенных сервисов
-		var unitFilesList *exec.Cmd
-		if app.sshMode {
-			unitFilesList = exec.Command(
-				"ssh", append(app.sshOptions,
-					"systemctl", "list-unit-files", unitTypeFlag, "--all", "--no-legend", "--no-pager", "--output=json", "--state=enabled,disabled",
-				)...)
-		} else {
-			unitFilesList = exec.Command(
-				"systemctl", "list-unit-files", unitTypeFlag, "--all", "--no-legend", "--no-pager", "--output=json", "--state=enabled,disabled",
-			)
-		}
+		unitFilesList := app.sshExec(context.TODO(),
+			"systemctl", "list-unit-files", unitTypeFlag, "--all", "--no-legend", "--no-pager", "--output=json", "--state=enabled,disabled")
 		if app.logging {
 			var logSource string
 			if journalName == "systemUnits" {
@@ -2306,17 +2345,7 @@ func (app *App) loadServices(journalName string) {
 		})
 		// journalctl -n 1 -o json | jq keys
 		var fieldFlag = "--field=" + app.journalField // SYSLOG_IDENTIFIER/_UID/_PID/_COMM/_EXE/_CMDLINE
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.Command(
-				"ssh", append(app.sshOptions,
-					"journalctl", "--no-pager", fieldFlag,
-				)...)
-		} else {
-			cmd = exec.Command(
-				"journalctl", "--no-pager", fieldFlag,
-			)
-		}
+		cmd := app.sshExec(context.TODO(), "journalctl", "--no-pager", fieldFlag)
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Loading the system journals")
 		}
@@ -2328,7 +2357,7 @@ func (app *App) loadServices(journalName string) {
 				app.journalListFrameColor = app.errorColor
 				vError.FrameColor = app.journalListFrameColor
 				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[31mError getting journals by "+app.journalField+" field from journald\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mError getting journals by "+app.journalField+" field from journald\033[0m")
 				return
 			} else {
 				vError, _ := app.gui.View("services")
@@ -2362,17 +2391,7 @@ func (app *App) loadServices(journalName string) {
 	// Kernel boot list from journald
 	case "kernelBoot":
 		// Получаем список загрузок системы
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.Command(
-				"ssh", append(app.sshOptions,
-					"journalctl", "--list-boots", "-o", "json",
-				)...)
-		} else {
-			cmd = exec.Command(
-				"journalctl", "--list-boots", "-o", "json",
-			)
-		}
+		cmd := app.sshExec(context.TODO(), "journalctl", "--list-boots", "-o", "json")
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Loading the kernel boot")
 		}
@@ -2384,7 +2403,7 @@ func (app *App) loadServices(journalName string) {
 				app.journalListFrameColor = app.errorColor
 				vError.FrameColor = app.journalListFrameColor
 				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[31mError getting boot information from journald\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mError getting boot information from journald\033[0m")
 				return
 			} else {
 				vError, _ := app.gui.View("services")
@@ -2470,17 +2489,7 @@ func (app *App) loadServices(journalName string) {
 	// Audit rules keys from auditd
 	case "auditd":
 		// Получаем список правил
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.Command(
-				"ssh", append(app.sshOptions,
-					"auditctl", "-l",
-				)...)
-		} else {
-			cmd = exec.Command(
-				"auditctl", "-l",
-			)
-		}
+		cmd := app.sshExec(context.TODO(), "auditctl", "-l")
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Loading the audit rules keys")
 		}
@@ -2499,7 +2508,7 @@ func (app *App) loadServices(journalName string) {
 				app.journalListFrameColor = app.errorColor
 				vError.FrameColor = app.journalListFrameColor
 				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[31m"+errorText+"\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31m"+errorText+"\033[0m")
 				return
 			}
 			v, _ := app.gui.View("services")
@@ -2526,7 +2535,11 @@ func (app *App) loadServices(journalName string) {
 				rulePart := strings.Split(rule, "-k ")
 				if len(rulePart) > 1 {
 					// Разбиваем на слова (fields) из второй части правила после ключа и извлекаем первое слово
-					keyPart := strings.Fields(rulePart[1])[0]
+					ruleFields := strings.Fields(rulePart[1])
+					if len(ruleFields) == 0 {
+						continue
+					}
+					keyPart := ruleFields[0]
 					if !keysMap[keyPart] {
 						keysMap[keyPart] = true
 						app.journals = append(app.journals, Journal{
@@ -2604,7 +2617,7 @@ func (app *App) updateServicesList() {
 	visibleEnd := min(app.startServices+app.maxVisibleServices, len(app.journals))
 	// Отображаем только элементы в пределах видимой области
 	for i := app.startServices; i < visibleEnd; i++ {
-		fmt.Fprintln(v, app.journals[i].name)
+		_, _ = fmt.Fprintln(v, app.journals[i].name)
 	}
 }
 
@@ -2709,27 +2722,44 @@ func (app *App) selectService(g *gocui.Gui, v *gocui.View) error {
 	if err != nil {
 		return err
 	}
-	// Загружаем журналы выбранной службы, обрезая пробелы в названии
-	if app.fastMode {
-		go func() {
-			app.loadJournalLogs(strings.TrimSpace(line), true)
-		}()
-	} else {
-		app.loadJournalLogs(strings.TrimSpace(line), true)
-	}
-	// Включаем загрузку журнала (только при ручном выборе для Windows)
+	// Фиксируем состояние до запуска горутины, чтобы избежать гонки с основным циклом
 	app.updateFile = true
-	// Фиксируем для ручного или автоматического обновления вывода журнала
 	app.lastWindow = "services"
 	app.lastSelected = strings.TrimSpace(line)
+	// Загружаем журналы выбранной службы, обрезая пробелы в названии
+	app.loadLogAsync(func() {
+		app.loadJournalLogs(strings.TrimSpace(line), true)
+	})
 	return nil
+}
+
+// Последовательная асинхронная загрузка журнала при ручном выборе
+func (app *App) loadLogAsync(load func()) {
+	go func() {
+		app.logLoadMutex.Lock()
+		defer app.logLoadMutex.Unlock()
+		load()
+	}()
+}
+
+// Асинхронная загрузка для фонового обновления без ожидания текущей загрузки
+func (app *App) tryLoadLogAsync(load func()) {
+	go func() {
+		if !app.logLoadMutex.TryLock() {
+			return
+		}
+		defer app.logLoadMutex.Unlock()
+		load()
+	}()
 }
 
 // Функция для загрузки записей журнала выбранной службы через journalctl
 // Второй параметр для обнолвения позиции делимитра нового вывода лога а также сброса автоскролл
 func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 	// Сбрасываем последнюю используемую систему контейнеризации (ошибка при покраске после compose)
+	app.logStateMutex.Lock()
 	app.lastContainerizationSystem = ""
+	app.logStateMutex.Unlock()
 	if serviceName == "" {
 		return
 	}
@@ -2778,7 +2808,9 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 			return
 		}
 		if len(output) == 0 && app.testMode {
+			app.logStateMutex.Lock()
 			app.currentLogLines = []string{}
+			app.logStateMutex.Unlock()
 			return
 		}
 	// Читаем лог выбранного по ключу журнала аудита
@@ -2788,17 +2820,7 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 		} else {
 			serviceName = app.lastBootId
 		}
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.Command(
-				"ssh", append(app.sshOptions,
-					"ausearch", "-k", serviceName, "--format", "interpret",
-				)...)
-		} else {
-			cmd = exec.Command(
-				"ausearch", "-k", serviceName, "--format", "interpret",
-			)
-		}
+		cmd := app.sshExec(context.TODO(), "ausearch", "-k", serviceName, "--format", "interpret")
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Reading logs from audit rules keys")
 		}
@@ -2806,7 +2828,7 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 		if err != nil && !app.testMode {
 			v, _ := app.gui.View("logs")
 			v.Clear()
-			fmt.Fprintln(v, "\033[31mError getting auditd logs:", err, "\033[0m")
+			_, _ = fmt.Fprintln(v, "\033[31mError getting auditd logs:", err, "\033[0m")
 			return
 		}
 		if err != nil && app.testMode {
@@ -2829,17 +2851,7 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 		} else {
 			boot_id = app.lastBootId
 		}
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.Command(
-				"ssh", append(app.sshOptions,
-					"journalctl", "-k", "-b", boot_id, "--no-pager", "-n", app.logViewCount,
-				)...)
-		} else {
-			cmd = exec.Command(
-				"journalctl", "-k", "-b", boot_id, "--no-pager", "-n", app.logViewCount,
-			)
-		}
+		cmd := app.sshExec(context.TODO(), "journalctl", "-k", "-b", boot_id, "--no-pager", "-n", app.logViewCount)
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Reading logs from kernel boot")
 		}
@@ -2847,7 +2859,7 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 		if err != nil && !app.testMode {
 			v, _ := app.gui.View("logs")
 			v.Clear()
-			fmt.Fprintln(v, "\033[31mError getting kernal logs:", err, "\033[0m")
+			_, _ = fmt.Fprintln(v, "\033[31mError getting kernal logs:", err, "\033[0m")
 			return
 		}
 		if err != nil && app.testMode {
@@ -2861,45 +2873,9 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 			serviceName = serviceNameNew[1]
 		}
 		var cmd *exec.Cmd
-		// #34 Используем массив для формирования аргументов команды
-		var args []string
-		// #46 Добавляем аргумент для пользовательских журналов
-		if app.selectUnits == "userUnits" {
-			args = append(args, "--user")
-		}
-		// Фильтрация по юниту (unit)
-		if serviceName != "_all" && selectUnits != "systemJournals" {
-			args = []string{"--unit=" + serviceName}
-		}
-		// Фильтрация по полю (field)
-		if serviceName != "_all" && selectUnits == "systemJournals" {
-			args = []string{app.journalField + "=" + serviceName}
-		}
-		// Фильтрация по порядковому номеру загрузки системы (boot)
-		args = append(args, "--boot="+app.journalBoot)
-		// Фильтрация по приоритету
-		args = append(args, "--priority="+app.journalPriority)
-		// Добавляем базовые аргументы
-		args = append(args, "--no-pager")
-		args = append(args, "--lines="+app.logViewCount)
-		// Добавляем аргументы для фильтрации по времени
-		if app.sinceDateFilterMode {
-			args = append(args, "--since", app.sinceFilterText)
-		}
-		if app.untilDateFilterMode {
-			args = append(args, "--until", app.untilFilterText)
-		}
+		args := app.buildJournaldArgs(selectUnits, serviceName)
 		// Проверяем режим работы и формируем команду для выполнения
-		if app.sshMode {
-			// Создаем копию массива с заранее определенной емкостью
-			sshArgs := make([]string, 0, len(app.sshOptions)+1+len(args))
-			sshArgs = append(sshArgs, app.sshOptions...)
-			sshArgs = append(sshArgs, "journalctl")
-			sshArgs = append(sshArgs, args...)
-			cmd = exec.Command("ssh", sshArgs...)
-		} else {
-			cmd = exec.Command("journalctl", args...)
-		}
+		cmd = app.sshExec(context.TODO(), "journalctl", args...)
 		if app.logging {
 			var logSource string
 			switch app.selectUnits {
@@ -2916,7 +2892,7 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 		if err != nil && !app.testMode {
 			v, _ := app.gui.View("logs")
 			v.Clear()
-			fmt.Fprintln(v, "\033[31mError getting journald logs:", err, "\033[0m")
+			_, _ = fmt.Fprintln(v, "\033[31mError getting journald logs:", err, "\033[0m")
 			return
 		}
 		if err != nil && app.testMode {
@@ -2924,19 +2900,58 @@ func (app *App) loadJournalLogs(serviceName string, newUpdate bool) {
 		}
 	}
 	// Сохраняем строки журнала в массив
+	app.logStateMutex.Lock()
 	app.currentLogLines = strings.Split(string(output), "\n")
 	if !app.testMode {
 		app.updateDelimiter(newUpdate)
 		// Очищаем поле ввода для фильтрации, что бы не применять фильтрацию к новому журналу
 		// app.filterText = ""
+		// Актуализируем время, затраченное на чтение журнала
+		app.updateDebugLoadTime()
 		// Применяем текущий фильтр к записям для обновления вывода
-		app.applyFilter(false)
+		app.applyFilterLocked(false)
 	}
+	app.logStateMutex.Unlock()
+}
+
+// Собираем аргументы для команды journalctl
+func (app *App) buildJournaldArgs(selectUnits, serviceName string) []string {
+	// #34 Используем массив для формирования аргументов команды
+	var args []string
+	// #46 Добавляем аргумент для пользовательских журналов
+	if selectUnits == "userUnits" {
+		args = append(args, "--user")
+	}
+	// Фильтрация по юниту (unit)
+	if serviceName != "_all" && selectUnits != "systemJournals" {
+		args = append(args, "--unit="+serviceName)
+	}
+	// Фильтрация по полю (field)
+	if serviceName != "_all" && selectUnits == "systemJournals" {
+		args = append(args, app.journalField+"="+serviceName)
+	}
+	// Фильтрация по порядковому номеру загрузки системы (boot period)
+	args = append(args, "--boot="+app.journalBootPeriod)
+	// Фильтрация по приоритету
+	args = append(args, "--priority="+app.journalPriority)
+	// Добавляем базовые аргументы
+	args = append(args, "--no-pager")
+	args = append(args, "--lines="+app.logViewCount)
+	// Добавляем аргументы для фильтрации по времени
+	if app.sinceDateFilterMode {
+		args = append(args, "--since", app.sinceFilterText)
+	}
+	if app.untilDateFilterMode {
+		args = append(args, "--until", app.untilFilterText)
+	}
+	return args
 }
 
 // Функция для чтения и парсинга содержимого события Windows через wevtutil
 func (app *App) loadWinEventLog(eventName string) (output []byte) {
+	app.logStateMutex.Lock()
 	app.lastContainerizationSystem = ""
+	app.logStateMutex.Unlock()
 	if eventName == "" {
 		return []byte("")
 	}
@@ -2970,9 +2985,13 @@ func (app *App) loadWinEventLog(eventName string) (output []byte) {
 			case strings.HasPrefix(trimmedLine, "Date:"):
 				dateTime = strings.ReplaceAll(trimmedLine, "Date: ", "")
 				dateTimeParse := strings.Split(dateTime, "T")
-				dateParse := strings.Split(dateTimeParse[0], "-")
-				timeParse := strings.Split(dateTimeParse[1], ".")
-				dateTime = fmt.Sprintf("%s.%s.%s %s", dateParse[2], dateParse[1], dateParse[0], timeParse[0])
+				if len(dateTimeParse) > 1 {
+					dateParse := strings.Split(dateTimeParse[0], "-")
+					timeParse := strings.Split(dateTimeParse[1], ".")
+					if len(dateParse) > 2 && len(timeParse) > 0 {
+						dateTime = fmt.Sprintf("%s.%s.%s %s", dateParse[2], dateParse[1], dateParse[0], timeParse[0])
+					}
+				}
 			case strings.HasPrefix(trimmedLine, "Event ID:"):
 				eventID = strings.ReplaceAll(trimmedLine, "Event ID: ", "")
 			case strings.HasPrefix(trimmedLine, "Level:"):
@@ -3017,9 +3036,7 @@ func (app *App) statFile(path string) (os.FileInfo, error) {
 	if app.sshMode {
 		// Аргументы для команды stats. Ключи для перехода по символическим ссылкам
 		// для получения информации о целевых файлах (для проверки доступа) и форматирования вывода
-		statArgs := app.sshOptions
-		statArgs = append(statArgs, "stat", "-L", "-c", "'%n|%s|%Y'", path)
-		cmd := exec.Command("ssh", statArgs...)
+		cmd := app.sshExec(context.TODO(), "stat", "-L", "-c", "%n|%s|%Y", path)
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Loading the log files")
 		}
@@ -3065,11 +3082,8 @@ func (app *App) statFiles(paths []string) (map[string]os.FileInfo, error) {
 	replPaths = strings.ReplaceAll(replPaths, "(", "")
 	replPaths = strings.ReplaceAll(replPaths, ")", "")
 	paths = strings.Split(replPaths, "\n")
-	args := make([]string, len(app.sshOptions))
-	copy(args, app.sshOptions)
-	args = append(args, "stat", "-L", "-c", "'%n|%s|%Y'")
-	args = append(args, paths...)
-	cmd := exec.Command("ssh", args...)
+	statArgs := append([]string{"-L", "-c", "%n|%s|%Y"}, paths...)
+	cmd := app.sshExec(context.TODO(), "stat", statArgs...)
 	if app.logging {
 		slog.Info(cmd.String(), "action", "Loading the log files")
 	}
@@ -3103,19 +3117,14 @@ func (app *App) statFiles(paths []string) (map[string]os.FileInfo, error) {
 }
 
 func (app *App) loadFiles(logPath string) {
-	app.logfiles = nil // сбрасываем (очищаем) массив перед загрузкой новых журналов
+	// Очищаем массив перед загрузкой новых журналов
+	app.logfiles = nil
 	var output []byte
+	var descriptorCommands map[string]string
 	switch logPath {
 	case "descriptor":
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.Command(
-				"ssh", append(app.sshOptions,
-					"lsof", "-Fn",
-				)...)
-		} else {
-			cmd = exec.Command("lsof", "-Fn")
-		}
+		// Получаем pid, команду и имя файла (#99)
+		cmd := app.sshExec(context.TODO(), "lsof", "-F", "pcn")
 		// Подавить вывод ошибок при отсутствиее прав доступа (opendir: Permission denied)
 		cmd.Stderr = nil
 		if app.logging {
@@ -3124,9 +3133,33 @@ func (app *App) loadFiles(logPath string) {
 		output, _ = cmd.Output()
 		// Разбиваем вывод на строки
 		files := strings.Split(strings.TrimSpace(string(output)), "\n")
-		// Если список файлов пустой, возвращаем ошибку Permission denied
+		// Проверяем, пустой ли вывод lsof (бинарь недоступен или вернул ошибку доступа)
+		rawEmpty := len(files) == 0 || (len(files) == 1 && files[0] == "")
+		// Очищаем массив перед добавлением отфильтрованных файлов
+		output = []byte{}
+		descriptorCommands = make(map[string]string)
+		var currentCommand string
+		// Фильтруем строки с расширением ".log" и собираем имя процесса для каждого файла
+		for _, file := range files {
+			if file == "" {
+				continue
+			}
+			switch file[0] {
+			case 'c':
+				currentCommand = file[1:]
+			case 'n':
+				name := file[1:]
+				if strings.HasSuffix(name, ".log") {
+					if _, ok := descriptorCommands[name]; !ok {
+						descriptorCommands[name] = currentCommand
+						output = append(output, []byte(name+"\n")...)
+					}
+				}
+			}
+		}
+		// Если после фильтрации не осталось ".log" файлов, возвращаем ошибку Permission denied
 		if !app.testMode {
-			if len(files) == 0 || (len(files) == 1 && files[0] == "") {
+			if rawEmpty || len(descriptorCommands) == 0 {
 				vError, _ := app.gui.View("varLogs")
 				vError.Clear()
 				// Меняем цвет окна на красный
@@ -3134,7 +3167,7 @@ func (app *App) loadFiles(logPath string) {
 				vError.FrameColor = app.fileSystemFrameColor
 				// Отключаем курсор и выводим сообщение об ошибке
 				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[31mPermission denied (files not found)\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mPermission denied (files not found)\033[0m")
 				return
 			} else {
 				vError, _ := app.gui.View("varLogs")
@@ -3145,22 +3178,12 @@ func (app *App) loadFiles(logPath string) {
 				vError.Highlight = true
 			}
 		} else {
-			if len(files) == 0 || (len(files) == 1 && files[0] == "") {
+			if rawEmpty || len(descriptorCommands) == 0 {
 				log.Print("Error: permission denied (files not found from descriptor)")
-			}
-		}
-		// Очищаем массив перед добавлением отфильтрованных файлов
-		output = []byte{}
-		// Фильтруем строки, которые заканчиваются на ".log" и удаляем префикс (имя файла)
-		for _, file := range files {
-			if strings.HasSuffix(file, ".log") {
-				file = strings.TrimPrefix(file, "n")
-				output = append(output, []byte(file+"\n")...)
 			}
 		}
 	case "varlog":
 		logPath = "/var/log/"
-		var cmd *exec.Cmd
 		// Загрузка системных журналов для macOS
 		if app.getOS == "darwin" {
 			args := []string{
@@ -3176,15 +3199,11 @@ func (app *App) loadFiles(logPath string) {
 				"-name", "*.pcapng", "-o",
 				"-name", "*.pcapng.gz",
 			}
-			if app.sshMode {
-				sshArgs := make([]string, 0, len(app.sshOptions)+1+len(args))
-				sshArgs = append(sshArgs, app.sshOptions...)
-				sshArgs = append(sshArgs, "find")
-				sshArgs = append(sshArgs, args...)
-				cmd = exec.Command("ssh", sshArgs...)
-			} else {
-				cmd = exec.Command("find", args...)
+			cmd := app.sshExec(context.TODO(), "find", args...)
+			if app.logging {
+				slog.Info(cmd.String(), "action", "Loading the log files from var logs")
 			}
+			output, _ = cmd.Output()
 		} else {
 			// Загрузка системных журналов для Linux: все файлы, которые содержат log в расширение или названии (архивы включительно), а также расширение с цифрой (архивные) и pcap/pcapng
 			args := []string{
@@ -3200,19 +3219,12 @@ func (app *App) loadFiles(logPath string) {
 				"-name", "*.pcapng", "-o",
 				"-name", "*.pcapng.gz",
 			}
-			if app.sshMode {
-				sshArgs := app.sshOptions
-				sshArgs = append(sshArgs, "find")
-				sshArgs = append(sshArgs, args...)
-				cmd = exec.Command("ssh", sshArgs...)
-			} else {
-				cmd = exec.Command("find", args...)
+			cmd := app.sshExec(context.TODO(), "find", args...)
+			if app.logging {
+				slog.Info(cmd.String(), "action", "Loading the log files from var logs")
 			}
+			output, _ = cmd.Output()
 		}
-		if app.logging {
-			slog.Info(cmd.String(), "action", "Loading the log files from var logs")
-		}
-		output, _ = cmd.Output()
 		// Преобразуем вывод команды в строку и делим на массив строк
 		files := strings.Split(strings.TrimSpace(string(output)), "\n")
 		// Если список файлов пустой, возвращаем ошибку Permission denied
@@ -3225,7 +3237,7 @@ func (app *App) loadFiles(logPath string) {
 				vError.FrameColor = app.fileSystemFrameColor
 				// Отключаем курсор и выводим сообщение об ошибке
 				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[31mPermission denied (files not found)\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mPermission denied (files not found)\033[0m")
 				return
 			} else {
 				vError, _ := app.gui.View("varLogs")
@@ -3270,34 +3282,15 @@ func (app *App) loadFiles(logPath string) {
 		}
 	case "customPath":
 		logPath = app.customPath
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.Command(
-				"ssh", append(app.sshOptions,
-					"find", logPath,
-					"-type", "f",
-					"-name", "*.log", "-o",
-					"-name", "*.log.*", "-o",
-					"-name", "*.asl", "-o",
-					"-name", "*.pcap", "-o",
-					"-name", "*.pcap.gz", "-o",
-					"-name", "*.pcapng", "-o",
-					"-name", "*.pcapng.gz",
-				)...,
-			)
-		} else {
-			cmd = exec.Command(
-				"find", logPath,
-				"-type", "f",
-				"-name", "*.log", "-o",
-				"-name", "*.log.*", "-o",
-				"-name", "*.asl", "-o",
-				"-name", "*.pcap", "-o",
-				"-name", "*.pcap.gz", "-o",
-				"-name", "*.pcapng", "-o",
-				"-name", "*.pcapng.gz",
-			)
-		}
+		cmd := app.sshExec(context.TODO(), "find", logPath,
+			"-type", "f",
+			"-name", "*.log", "-o",
+			"-name", "*.log.*", "-o",
+			"-name", "*.asl", "-o",
+			"-name", "*.pcap", "-o",
+			"-name", "*.pcap.gz", "-o",
+			"-name", "*.pcapng", "-o",
+			"-name", "*.pcapng.gz")
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Loading the log files from custom path")
 		}
@@ -3312,7 +3305,7 @@ func (app *App) loadFiles(logPath string) {
 				vError.FrameColor = app.fileSystemFrameColor
 				// Отключаем курсор и выводим сообщение об ошибке
 				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[31mFiles not found\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mFiles not found\033[0m")
 				return
 			} else {
 				vError, _ := app.gui.View("varLogs")
@@ -3326,93 +3319,6 @@ func (app *App) loadFiles(logPath string) {
 			if len(files) == 0 || (len(files) == 1 && files[0] == "") {
 				log.Print("Error: files not found in ", logPath)
 			}
-		}
-	default:
-		// Определяем домашний каталог в Linux
-		logPath = "/home/"
-		// Домашний каталог в macOS
-		if app.getOS == "darwin" {
-			logPath = "/Users/"
-		}
-		// Ищем файлы с помощью системной утилиты find
-		var cmd *exec.Cmd
-		args := []string{
-			logPath,
-			"-type", "f",
-			"-name", "*.log", "-o",
-			"-name", "*.asl", "-o",
-			"-name", "*.pcap", "-o",
-			"-name", "*.pcap.gz", "-o",
-			"-name", "*.pcapng", "-o",
-			"-name", "*.pcapng.gz",
-		}
-		if app.sshMode {
-			sshArgs := app.sshOptions
-			sshArgs = append(sshArgs, "find")
-			sshArgs = append(sshArgs, args...)
-			cmd = exec.Command("ssh", sshArgs...)
-		} else {
-			cmd = exec.Command("find", args...)
-		}
-		if app.logging {
-			slog.Info(cmd.String(), "action", "Loading the log files from users home")
-		}
-		output, _ = cmd.Output()
-		files := strings.Split(strings.TrimSpace(string(output)), "\n")
-		if !app.testMode {
-			if len(files) == 0 || (len(files) == 1 && files[0] == "") {
-				vError, _ := app.gui.View("varLogs")
-				vError.Clear()
-				vError.Highlight = false
-				fmt.Fprintln(vError, "\033[32mFiles not found\033[0m")
-				return
-			} else {
-				vError, _ := app.gui.View("varLogs")
-				app.fileSystemFrameColor = app.frameColor
-				if vError.FrameColor != app.frameColor {
-					vError.FrameColor = app.selectedFrameColor
-				}
-				vError.Highlight = true
-			}
-		} else {
-			if len(files) == 0 || (len(files) == 1 && files[0] == "") {
-				log.Print("Error: files not found in home directories")
-			}
-		}
-		// Получаем содержимое файлов из домашнего каталога пользователя root
-		var cmdRootDir *exec.Cmd
-		args = []string{
-			"/root/",
-			"-type", "f",
-			"-name", "*.log", "-o",
-			"-name", "*.pcap", "-o",
-			"-name", "*.pcap.gz", "-o",
-			"-name", "*.pcapng", "-o",
-			"-name", "*.pcapng.gz",
-		}
-		if app.sshMode {
-			sshArgs := app.sshOptions
-			sshArgs = append(sshArgs, "find")
-			sshArgs = append(sshArgs, args...)
-			cmdRootDir = exec.Command("ssh", sshArgs...)
-		} else {
-			cmdRootDir = exec.Command("find", args...)
-		}
-		if app.logging {
-			slog.Info(cmd.String(), "action", "Loading the log files from users home")
-		}
-		outputRootDir, err := cmdRootDir.Output()
-		// Добавляем содержимое директории /root/ в общий массив, если есть доступ
-		if err == nil {
-			output = append(output, outputRootDir...)
-		}
-		if app.fileSystemFrameColor == app.errorColor && !app.testMode {
-			vError, _ := app.gui.View("varLogs")
-			app.fileSystemFrameColor = app.frameColor
-			if vError.FrameColor != app.frameColor {
-				vError.FrameColor = app.selectedFrameColor
-			}
-			vError.Highlight = true
 		}
 	}
 	// Формируем массив путей
@@ -3439,14 +3345,6 @@ func (app *App) loadFiles(logPath string) {
 		logName = strings.ReplaceAll(logName, "/", " ")
 		logName = strings.ReplaceAll(logName, ".log.", ".")
 		logName = strings.TrimPrefix(logName, " ")
-		if logPath == "/home/" || logPath == "/Users/" {
-			// Разбиваем строку на слова
-			words := strings.Fields(logName)
-			// Берем первое и последнее слово
-			firstWord := words[0]
-			lastWord := words[len(words)-1]
-			logName = "\x1b[0;33m" + firstWord + "\033[0m" + ": " + lastWord
-		}
 		// Получаем информацию о файле
 		var fileInfo os.FileInfo
 		var exists bool
@@ -3479,33 +3377,11 @@ func (app *App) loadFiles(logPath string) {
 		if logName != "" && !serviceMap[logFullPath] {
 			// Добавляем путь в массив для проверки уникальных путей
 			serviceMap[logFullPath] = true
-			// Получаем имя процесса для файла дескриптора
+			// Извлекаем имя процесса для файлового дескриптора из собранной карты
 			if logPath == "descriptor" {
-				var cmd *exec.Cmd
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"lsof", "-Fc", logFullPath,
-						)...)
-				} else {
-					cmd = exec.Command(
-						"lsof", "-Fc", logFullPath,
-					)
-				}
-				cmd.Stderr = nil
-				if app.logging {
-					slog.Info(cmd.String(), "action", "Loading the log files for process descriptor")
-				}
-				outputLsof, _ := cmd.Output()
-				processLines := strings.Split(strings.TrimSpace(string(outputLsof)), "\n")
-				// Ищем строку, которая содержит имя процесса (только первый процесс)
-				for _, line := range processLines {
-					if strings.HasPrefix(line, "c") {
-						// Удаляем префикс
-						processName := line[1:]
-						logName = "\x1b[0;33m" + processName + "\033[0m" + ": " + logName
-						break
-					}
+				processName, ok := descriptorCommands[logFullPath]
+				if ok && processName != "" {
+					logName = "\x1b[0;33m" + processName + "\033[0m" + ": " + logName
 				}
 			}
 			// Выделение цветом подов и контейнеров k3s из файловой системы
@@ -3548,84 +3424,126 @@ func (app *App) loadWinFiles(logPath string) {
 	// Определяем путь по параметру
 	switch logPath {
 	case "ProgramFiles":
-		logPath = app.systemDisk + ":\\Program Files"
-	case "ProgramFiles86":
-		logPath = app.systemDisk + ":\\Program Files (x86)"
+		logPath = app.systemDisk + ":\\"
 	case "ProgramData":
 		logPath = app.systemDisk + ":\\ProgramData"
-	case "AppDataLocal":
-		logPath = app.systemDisk + ":\\Users\\" + app.userName + "\\AppData\\Local"
-	case "AppDataRoaming":
-		logPath = app.systemDisk + ":\\Users\\" + app.userName + "\\AppData\\Roaming"
+	case "WindowsLogs":
+		logPath = app.systemDisk + ":\\Windows\\Logs"
 	case "WinCustomPath":
 		logPath = app.customPath
 	}
-	// Массив для хранений списка файлов
-	var files []string
 	// Получаем список корневых директорий
 	rootDirs, _ := os.ReadDir(logPath)
+	// Для Program Files обходим оба каталога
+	if logPath == app.systemDisk+":\\" {
+		var dirs []os.DirEntry
+		for _, d := range rootDirs {
+			if d.Name() == "Program Files" || d.Name() == "Program Files (x86)" {
+				dirs = append(dirs, d)
+			}
+		}
+		rootDirs = dirs
+	}
+	// Ограниченный пул воркеров для параллельного обхода
+	maxWorkers := min(runtime.NumCPU(), 16)
+	sem := make(chan struct{}, maxWorkers)
+	// Доступ к найденным файлам из нескольких горутин
+	var mu sync.Mutex
+	// Группа ожидания для отслеживания завершения всех горутин
+	var wg sync.WaitGroup
+	// Список найденных логов и счетчик найденных файлов
+	var logfiles []Logfile
+	found := 0
+	// Получаем статистику и добавляем файл в список
+	addFile := func(fullPath, relPath string) {
+		fileInfo, err := os.Stat(fullPath)
+		mu.Lock()
+		found++
+		if err == nil && fileInfo.Size() > 0 {
+			logName := strings.TrimSuffix(relPath, ".log")
+			logName = strings.ReplaceAll(logName, "\\", " ")
+			// Переопределяем префикс в название пути для списка Program Files (x86)
+			if strings.HasPrefix(logName, "Program Files (x86) ") {
+				logName = "(x86) " + strings.TrimPrefix(logName, "Program Files (x86) ")
+			} else if strings.HasPrefix(logName, "Program Files ") {
+				logName = strings.TrimPrefix(logName, "Program Files ")
+			}
+			if logName != "" {
+				// Форматирование даты в формат DD.MM.YYYY HH:MM
+				formattedDate := fileInfo.ModTime().Format("02.01.2006 15:04")
+				// Добавляем в список
+				logfiles = append(logfiles, Logfile{
+					name: "[" + "\033[34m" + formattedDate + "\033[0m" + "] " + logName,
+					path: fullPath,
+				})
+			}
+		}
+		mu.Unlock()
+	}
 	// Проверяем файлы внутри customPath
 	if logPath == app.customPath {
 		for _, rootFile := range rootDirs {
 			if !rootFile.IsDir() {
 				if strings.HasSuffix(strings.ToLower(rootFile.Name()), ".log") {
-					files = append(files, rootFile.Name())
+					addFile(filepath.Join(logPath, rootFile.Name()), rootFile.Name())
 				}
 			}
 		}
 	}
-	// Доступ к срезу files из нескольких горутин
-	var mu sync.Mutex
-	// Группа ожидания для отслеживания завершения всех горутин
-	var wg sync.WaitGroup
-	// Ищем файлы с помощью WalkDir в Windows
+	// Рекурсивно обходим каталог, параллеля обход через семафор
+	var walk func(dir string)
+	walk = func(dir string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			fullPath := filepath.Join(dir, entry.Name())
+			if entry.IsDir() {
+				// Не спускаемся в символические ссылки и reparse points
+				if entry.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				select {
+				case sem <- struct{}{}:
+					wg.Add(1)
+					go func(path string) {
+						defer wg.Done()
+						defer func() { <-sem }()
+						walk(path)
+					}(fullPath)
+				default:
+					// Пул занят, обходим синхронно
+					walk(fullPath)
+				}
+			} else if strings.HasSuffix(strings.ToLower(entry.Name()), ".log") {
+				relPath, _ := filepath.Rel(logPath, fullPath)
+				addFile(fullPath, relPath)
+			}
+		}
+	}
+	// Запускаем обход корневых директорий
 	for _, rootDir := range rootDirs {
-		// Проверяем, является ли текущий элемент директорией
 		if rootDir.IsDir() {
-			// Увеличиваем счетчик ожидаемых горутин
 			wg.Add(1)
 			go func(dir string) {
-				// Уменьшаем счетчик горутин после завершения выполнения текущей функции
 				defer wg.Done()
-				// Рекурсивно обходим все файлы и подкаталоги в текущей директории
-				err := filepath.WalkDir(filepath.Join(logPath, dir), func(path string, d os.DirEntry, err error) error {
-					if err != nil {
-						// Игнорируем ошибки, чтобы не прерывать поиск
-						return nil
-					}
-					// Проверяем, что текущий элемент не является директорией и имеет расширение .log
-					if !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".log") {
-						// Получаем относительный путь (без корневого пути logPath)
-						relPath, _ := filepath.Rel(logPath, path)
-						// Используем мьютекс для добавления файла в срез
-						mu.Lock()
-						files = append(files, relPath)
-						mu.Unlock()
-					}
-					return nil
-				})
-				if err != nil {
-					return
-				}
-			}(
-				// Передаем имя текущей директории в горутину
-				rootDir.Name(),
-			)
+				walk(dir)
+			}(filepath.Join(logPath, rootDir.Name()))
 		}
 	}
 	// Ждем завершения всех запущенных горутин
 	wg.Wait()
-	// Объединяем все пути в одну строку, разделенную символом новой строки
-	output := strings.Join(files, "\n")
+	app.logfiles = logfiles
 	if !app.testMode {
 		// Если список файлов пустой, возвращаем ошибку
-		if len(files) == 0 || (len(files) == 1 && files[0] == "") {
+		if found == 0 {
 			vError, _ := app.gui.View("varLogs")
 			vError.Clear()
 			app.fileSystemFrameColor = app.errorColor
 			vError.FrameColor = app.fileSystemFrameColor
 			vError.Highlight = false
-			fmt.Fprintln(vError, "\033[31mPermission denied (files not found)\033[0m")
+			_, _ = fmt.Fprintln(vError, "\033[31mPermission denied (files not found)\033[0m")
 			return
 		} else {
 			vError, _ := app.gui.View("varLogs")
@@ -3636,42 +3554,8 @@ func (app *App) loadWinFiles(logPath string) {
 			vError.Highlight = true
 		}
 	} else {
-		if len(files) == 0 || (len(files) == 1 && files[0] == "") {
+		if found == 0 {
 			log.Print("Error: files not found in ", logPath)
-		}
-	}
-	serviceMap := make(map[string]bool)
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		// Формируем полный путь к файлу
-		logFullPath := logPath + "\\" + scanner.Text()
-		// Формируем имя файла для списка
-		logName := scanner.Text()
-		logName = strings.TrimSuffix(logName, ".log")
-		logName = strings.ReplaceAll(logName, "\\", " ")
-		// Получаем информацию о файле
-		fileInfo, err := os.Stat(logFullPath)
-		// Пропускаем файлы, к которым нет доступа
-		if err != nil {
-			continue
-		}
-		// Пропускаем пустые файлы
-		if fileInfo.Size() == 0 {
-			continue
-		}
-		// Получаем дату изменения
-		modTime := fileInfo.ModTime()
-		// Форматирование даты в формат DD.MM.YYYY HH:MM
-		formattedDate := modTime.Format("02.01.2006 15:04")
-		// Проверяем, что полного пути до файла еще нет в списке
-		if logName != "" && !serviceMap[logFullPath] {
-			// Добавляем путь в массив для проверки уникальных путей
-			serviceMap[logFullPath] = true
-			// Добавляем в список
-			app.logfiles = append(app.logfiles, Logfile{
-				name: "[" + "\033[34m" + formattedDate + "\033[0m" + "] " + logName,
-				path: logFullPath,
-			})
 		}
 	}
 	// Сортируем по дате
@@ -3694,8 +3578,7 @@ func (app *App) loadWinFiles(logPath string) {
 
 // Функция для извлечения первой втречающейся даты в формате DD.MM.YYYY HH:MM
 func extractDate(name string) string {
-	re := regexp.MustCompile(`\d{2}\.\d{2}\.\d{4}\s\d{2}:\d{2}`)
-	return re.FindString(name)
+	return dateNameRegex.FindString(name)
 }
 
 func (app *App) updateLogsList() {
@@ -3706,7 +3589,7 @@ func (app *App) updateLogsList() {
 	v.Clear()
 	visibleEnd := min(app.startFiles+app.maxVisibleFiles, len(app.logfiles))
 	for i := app.startFiles; i < visibleEnd; i++ {
-		fmt.Fprintln(v, app.logfiles[i].name)
+		_, _ = fmt.Fprintln(v, app.logfiles[i].name)
 	}
 }
 
@@ -3787,25 +3670,29 @@ func (app *App) selectFile(g *gocui.Gui, v *gocui.View) error {
 	if err != nil {
 		return err
 	}
-	if app.fastMode {
-		go func() {
-			app.loadFileLogs(strings.TrimSpace(line), true)
-		}()
-	} else {
-		app.loadFileLogs(strings.TrimSpace(line), true)
-	}
 	app.lastWindow = "varLogs"
 	app.lastSelected = strings.TrimSpace(line)
+	app.loadLogAsync(func() {
+		app.loadFileLogs(strings.TrimSpace(line), true)
+	})
 	return nil
 }
 
 // Функция для чтения файла
 func (app *App) loadFileLogs(logName string, newUpdate bool) {
+	app.logStateMutex.Lock()
 	app.lastContainerizationSystem = ""
+	app.logStateMutex.Unlock()
 	if logName == "" {
 		return
 	}
 	app.debugStartTime = time.Now()
+	// Накапливаем строки локально, чтобы не менять общее состояние во время чтения
+	var loadedLines []string
+	// Флаг инкрементального чтения хвоста (читаем только новые дописанные байты)
+	appendMode := false
+	// Фиксируем предыдущий размер файла до его перезаписи (для чтения только новых байт)
+	prevSizeFile := app.lastSizeFile
 	// В параметре logName имя файла при выборе возвращяется без символов покраски
 	// Получаем путь из массива по имени
 	var logFullPath string
@@ -3851,6 +3738,10 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 			app.lastDateUpdateFile = fileModTime
 			app.lastSizeFile = fileSize
 			app.updateFile = true
+			// Файл только дополнялся (размер вырос без обрезки) - читаем только новые байты
+			if fileSize > prevSizeFile {
+				appendMode = true
+			}
 		} else {
 			app.updateFile = false
 		}
@@ -3863,29 +3754,20 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 			if stringErrors != "nil" && !app.testMode {
 				v, _ := app.gui.View("logs")
 				v.Clear()
-				fmt.Fprintln(v, "\033[31mError", stringErrors, "\033[0m")
+				_, _ = fmt.Fprintln(v, "\033[31mError", stringErrors, "\033[0m")
 				return
 			}
 			if stringErrors != "nil" && app.testMode {
 				log.Print("Error: ", stringErrors)
 			}
-			app.currentLogLines = strings.Split(string(decodedOutput), "\n")
+			loadedLines = strings.Split(string(decodedOutput), "\n")
 		} else {
 			var cmd *exec.Cmd
 			// Читаем логи в системах UNIX (Linux/Darwin/*BSD)
 			switch {
 			// Читаем файлы в формате ASL (Apple System Log)
 			case strings.HasSuffix(logFullPath, "asl"):
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"syslog", "-f", logFullPath,
-						)...)
-				} else {
-					cmd = exec.Command(
-						"syslog", "-f", logFullPath,
-					)
-				}
+				cmd = app.sshExec(context.TODO(), "syslog", "-f", logFullPath)
 				if app.logging {
 					slog.Info(cmd.String(), "action", "Reading logs in asl format")
 				}
@@ -3893,25 +3775,16 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using syslog tool in ASL (Apple System Log) format.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(v, " \033[31mError reading log using syslog tool in ASL (Apple System Log) format.\n", err, "\033[0m")
 					return
 				}
 				if err != nil && app.testMode {
 					log.Print("Error: reading log using syslog tool in ASL (Apple System Log) format. ", err)
 				}
-				app.currentLogLines = strings.Split(string(output), "\n")
+				loadedLines = strings.Split(string(output), "\n")
 			// Читаем журналы Packet Capture в формате pcap/pcapng
 			case strings.HasSuffix(logFullPath, "pcap") || strings.HasSuffix(logFullPath, "pcapng"):
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"tcpdump", "-n", "-r", logFullPath,
-						)...)
-				} else {
-					cmd = exec.Command(
-						"tcpdump", "-n", "-r", logFullPath,
-					)
-				}
+				cmd = app.sshExec(context.TODO(), "tcpdump", "-n", "-r", logFullPath)
 				if app.logging {
 					slog.Info(cmd.String(), "action", "Reading logs in pcap format")
 				}
@@ -3919,25 +3792,16 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using tcpdump tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(v, " \033[31mError reading log using tcpdump tool.\n", err, "\033[0m")
 					return
 				}
 				if err != nil && app.testMode {
 					log.Print("Error: reading log using tcpdump tool. ", err)
 				}
-				app.currentLogLines = strings.Split(string(output), "\n")
+				loadedLines = strings.Split(string(output), "\n")
 			// Packet Filter (PF) Firewall (OpenBSD)
 			case strings.HasSuffix(logFullPath, "pflog"):
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"tcpdump", "-e", "-n", "-r", logFullPath,
-						)...)
-				} else {
-					cmd = exec.Command(
-						"tcpdump", "-e", "-n", "-r", logFullPath,
-					)
-				}
+				cmd = app.sshExec(context.TODO(), "tcpdump", "-e", "-n", "-r", logFullPath)
 				if app.logging {
 					slog.Info(cmd.String(), "action", "Reading logs in pflog format")
 				}
@@ -3945,10 +3809,10 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using tcpdump tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(v, " \033[31mError reading log using tcpdump tool.\n", err, "\033[0m")
 					return
 				}
-				app.currentLogLines = strings.Split(string(output), "\n")
+				loadedLines = strings.Split(string(output), "\n")
 			// Читаем архивные логи в формате pcap/pcapng (macOS)
 			case strings.HasSuffix(logFullPath, "pcap.gz") || strings.HasSuffix(logFullPath, "pcapng.gz"):
 				var unpacker = "gzip"
@@ -3957,69 +3821,51 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError create temp file.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError create temp file.\n", err, "\033[0m")
 					return
 				}
 				// Удаляем временный файл после обработки
-				defer os.Remove(tmpFile.Name())
-				var cmdUnzip *exec.Cmd
-				if app.sshMode {
-					cmdUnzip = exec.Command(
-						"ssh", append(app.sshOptions,
-							unpacker, "-dc", logFullPath,
-						)...)
-				} else {
-					cmdUnzip = exec.Command(
-						unpacker, "-dc", logFullPath,
-					)
-				}
+				tmpName := tmpFile.Name()
+				defer func() { _ = os.Remove(tmpName) }()
+				cmdUnzip := app.sshExec(context.TODO(), unpacker, "-dc", logFullPath)
 				cmdUnzip.Stdout = tmpFile
 				if err := cmdUnzip.Start(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError starting", unpacker, "tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError starting", unpacker, "tool.\n", err, "\033[0m")
 					return
 				}
 				if err := cmdUnzip.Wait(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError decompressing file with", unpacker, "tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError decompressing file with", unpacker, "tool.\n", err, "\033[0m")
 					return
 				}
 				// Закрываем временный файл, чтобы tcpdump мог его открыть
 				if err := tmpFile.Close(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError closing temp file.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError closing temp file.\n", err, "\033[0m")
 					return
 				}
 				// Создаем команду для tcpdump
-				var cmdTcpdump *exec.Cmd
-				if app.sshMode {
-					cmdTcpdump = exec.Command(
-						"ssh", append(app.sshOptions,
-							"tcpdump", "-n", "-r", tmpFile.Name(),
-						)...)
-				} else {
-					cmdTcpdump = exec.Command(
-						"tcpdump", "-n", "-r", tmpFile.Name(),
-					)
-				}
+				// Временный файл создается локально, поэтому tcpdump всегда читает его локально
+				cmdTcpdump := exec.Command("tcpdump", "-n", "-r", tmpFile.Name())
 				if app.logging {
-					slog.Info(cmd.String(), "action", "Reading logs in pcap format")
+					slog.Info(cmdTcpdump.String(), "action", "Reading logs in pcap format")
 				}
 				tcpdumpOut, err := cmdTcpdump.StdoutPipe()
 				if err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError creating stdout pipe for tcpdump.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError creating stdout pipe for tcpdump.\n", err, "\033[0m")
 					return
 				}
 				// Запускаем tcpdump
 				if err := cmdTcpdump.Start(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError starting tcpdump.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError starting tcpdump.\n", err, "\033[0m")
 					return
 				}
 				// Читаем вывод tcpdump построчно
@@ -4031,17 +3877,17 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err := scanner.Err(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError reading output from tcpdump.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError reading output from tcpdump.\n", err, "\033[0m")
 					return
 				}
 				// Ожидаем завершения tcpdump
 				if err := cmdTcpdump.Wait(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError finishing tcpdump.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError finishing tcpdump.\n", err, "\033[0m")
 					return
 				}
-				app.currentLogLines = lines
+				loadedLines = lines
 			// Читаем архивные логи (unpack + stdout) в формате: gz/xz/bz2
 			case strings.HasSuffix(logFullPath, ".gz") || strings.HasSuffix(logFullPath, ".xz") || strings.HasSuffix(logFullPath, ".bz2"):
 				var unpacker string
@@ -4053,25 +3899,8 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				case strings.HasSuffix(logFullPath, ".bz2"):
 					unpacker = "bzip2"
 				}
-				var cmdUnzip *exec.Cmd
-				var cmdTail *exec.Cmd
-				if app.sshMode {
-					cmdUnzip = exec.Command(
-						"ssh", append(app.sshOptions,
-							unpacker, "-dc", logFullPath,
-						)...)
-					cmdTail = exec.Command(
-						"ssh", append(app.sshOptions,
-							"tail", "-n", app.logViewCount,
-						)...)
-				} else {
-					cmdUnzip = exec.Command(
-						unpacker, "-dc", logFullPath,
-					)
-					cmdTail = exec.Command(
-						"tail", "-n", app.logViewCount,
-					)
-				}
+				cmdUnzip := app.sshExec(context.TODO(), unpacker, "-dc", logFullPath)
+				cmdTail := app.sshExec(context.TODO(), "tail", "-n", app.logViewCount)
 				if app.logging {
 					slog.Info(cmdUnzip.String(), "action", "Reading the archive log")
 				}
@@ -4079,7 +3908,7 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError creating pipe for", unpacker, "tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError creating pipe for", unpacker, "tool.\n", err, "\033[0m")
 					return
 				}
 				// Стандартный вывод программы передаем в stdin tail
@@ -4091,20 +3920,20 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError creating stdout pipe for tail.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError creating stdout pipe for tail.\n", err, "\033[0m")
 					return
 				}
 				// Запуск команд
 				if err := cmdUnzip.Start(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError starting", unpacker, "tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError starting", unpacker, "tool.\n", err, "\033[0m")
 					return
 				}
 				if err := cmdTail.Start(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError starting tail from", unpacker, "stdout.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError starting tail from", unpacker, "stdout.\n", err, "\033[0m")
 					return
 				}
 				// Чтение вывода
@@ -4112,36 +3941,27 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError reading output from tail.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError reading output from tail.\n", err, "\033[0m")
 					return
 				}
 				// Ожидание завершения команд
 				if err := cmdUnzip.Wait(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError reading archive log using", unpacker, "tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError reading archive log using", unpacker, "tool.\n", err, "\033[0m")
 					return
 				}
 				if err := cmdTail.Wait(); err != nil && !app.testMode {
 					vError, _ := app.gui.View("logs")
 					vError.Clear()
-					fmt.Fprintln(vError, " \033[31mError reading log using tail tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(vError, " \033[31mError reading log using tail tool.\n", err, "\033[0m")
 					return
 				}
 				// Выводим содержимое
-				app.currentLogLines = strings.Split(string(output), "\n")
+				loadedLines = strings.Split(string(output), "\n")
 			// Читаем бинарные файлы с помощью last для wtmp, а также utmp (OpenBSD) и utx.log (FreeBSD)
 			case strings.Contains(logFullPath, "wtmp") || strings.Contains(logFullPath, "utmp") || strings.Contains(logFullPath, "utx.log"):
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"last", "-f", logFullPath,
-						)...)
-				} else {
-					cmd = exec.Command(
-						"last", "-f", logFullPath,
-					)
-				}
+				cmd = app.sshExec(context.TODO(), "last", "-f", logFullPath)
 				if app.logging {
 					slog.Info(cmd.String(), "action", "Reading logs in wtmp/utmp/utx format")
 				}
@@ -4149,7 +3969,7 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using last tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(v, " \033[31mError reading log using last tool.\n", err, "\033[0m")
 					return
 				}
 				// Разбиваем вывод на строки
@@ -4166,19 +3986,10 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				for i, j := 0, len(filteredLines)-1; i < j; i, j = i+1, j-1 {
 					filteredLines[i], filteredLines[j] = filteredLines[j], filteredLines[i]
 				}
-				app.currentLogLines = filteredLines
+				loadedLines = filteredLines
 			// lastb for btmp
 			case strings.Contains(logFullPath, "btmp"):
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"lastb", "-f", logFullPath,
-						)...)
-				} else {
-					cmd = exec.Command(
-						"lastb", "-f", logFullPath,
-					)
-				}
+				cmd = app.sshExec(context.TODO(), "lastb", "-f", logFullPath)
 				if app.logging {
 					slog.Info(cmd.String(), "action", "Reading logs in btmp format")
 				}
@@ -4186,7 +3997,7 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using lastb tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(v, " \033[31mError reading log using lastb tool.\n", err, "\033[0m")
 					return
 				}
 				lines := strings.Split(string(output), "\n")
@@ -4200,19 +4011,10 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				for i, j := 0, len(filteredLines)-1; i < j; i, j = i+1, j-1 {
 					filteredLines[i], filteredLines[j] = filteredLines[j], filteredLines[i]
 				}
-				app.currentLogLines = filteredLines
+				loadedLines = filteredLines
 			// Выводим содержимое из команды lastlog
 			case strings.HasSuffix(logFullPath, "lastlog"):
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"lastlog",
-						)...)
-				} else {
-					cmd = exec.Command(
-						"lastlog",
-					)
-				}
+				cmd = app.sshExec(context.TODO(), "lastlog")
 				if app.logging {
 					slog.Info(cmd.String(), "action", "Reading logs in lastlog format")
 				}
@@ -4220,22 +4022,13 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using lastlog tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(v, " \033[31mError reading log using lastlog tool.\n", err, "\033[0m")
 					return
 				}
-				app.currentLogLines = strings.Split(string(output), "\n")
+				loadedLines = strings.Split(string(output), "\n")
 			// lastlogin for FreeBSD
 			case strings.HasSuffix(logFullPath, "lastlogin"):
-				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"lastlogin",
-						)...)
-				} else {
-					cmd = exec.Command(
-						"lastlogin",
-					)
-				}
+				cmd = app.sshExec(context.TODO(), "lastlogin")
 				if app.logging {
 					slog.Info(cmd.String(), "action", "Reading logs in lastlogin format")
 				}
@@ -4243,44 +4036,88 @@ func (app *App) loadFileLogs(logName string, newUpdate bool) {
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using lastlogin tool.\n", err, "\033[0m")
+					_, _ = fmt.Fprintln(v, " \033[31mError reading log using lastlogin tool.\n", err, "\033[0m")
 					return
 				}
-				app.currentLogLines = strings.Split(string(output), "\n")
+				loadedLines = strings.Split(string(output), "\n")
 			default:
 				if app.sshMode {
-					cmd = exec.Command(
-						"ssh", append(app.sshOptions,
-							"tail", "-n", app.logViewCount, logFullPath,
-						)...)
+					cmd = app.sshExec(context.TODO(), "tail", "-n", app.logViewCount, logFullPath)
+					if app.logging {
+						slog.Info(cmd.String(), "action", "Reading log file")
+					}
+					output, err := cmd.Output()
+					if err != nil && !app.testMode {
+						v, _ := app.gui.View("logs")
+						v.Clear()
+						_, _ = fmt.Fprintln(v, " \033[31mError reading log using tail tool.\n", err, "\033[0m")
+						return
+					}
+					loadedLines = strings.Split(string(output), "\n")
 				} else {
-					cmd = exec.Command(
-						"tail", "-n", app.logViewCount, logFullPath,
-					)
+					if app.logging {
+						slog.Info(logFullPath, "action", "Reading log file with io_uring")
+					}
+					maxLines, _ := strconv.Atoi(app.logViewCount)
+					if appendMode {
+						// Читаем только новые байты с последнего смещения (stream/append без повторного чтения всего хвоста)
+						output, err := readFromOffset(logFullPath, prevSizeFile)
+						if err != nil && !app.testMode {
+							v, _ := app.gui.View("logs")
+							v.Clear()
+							_, _ = fmt.Fprintln(v, " \033[31mError reading log file.\n", err, "\033[0m")
+							return
+						}
+						if err != nil && app.testMode {
+							log.Print("Error: reading log file. ", err)
+						}
+						if len(output) == 0 {
+							// Нет новых данных - пропускаем обновление
+							return
+						}
+						// Разбиваем новые байты на строки
+						newLines := strings.Split(string(output), "\n")
+						// Копируем текущий хвост без завершающей пустой строки
+						prevLines := app.currentLogLines
+						if len(prevLines) > 0 && prevLines[len(prevLines)-1] == "" {
+							prevLines = prevLines[:len(prevLines)-1]
+						}
+						loadedLines = make([]string, 0, len(prevLines)+len(newLines))
+						loadedLines = append(loadedLines, prevLines...)
+						loadedLines = append(loadedLines, newLines...)
+						// Ограничиваем хвост количеством строк logViewCount (отбрасываем самые старые)
+						if len(loadedLines) > maxLines+1 {
+							loadedLines = loadedLines[len(loadedLines)-(maxLines+1):]
+						}
+					} else {
+						output, err := readLastLines(logFullPath, maxLines)
+						if err != nil && !app.testMode {
+							v, _ := app.gui.View("logs")
+							v.Clear()
+							_, _ = fmt.Fprintln(v, " \033[31mError reading log file.\n", err, "\033[0m")
+							return
+						}
+						loadedLines = strings.Split(string(output), "\n")
+					}
 				}
-				if app.logging {
-					slog.Info(cmd.String(), "action", "Reading log file")
-				}
-				output, err := cmd.Output()
-				if err != nil && !app.testMode {
-					v, _ := app.gui.View("logs")
-					v.Clear()
-					fmt.Fprintln(v, " \033[31mError reading log using tail tool.\n", err, "\033[0m")
-					return
-				}
-				app.currentLogLines = strings.Split(string(output), "\n")
 			}
 		}
+		app.logStateMutex.Lock()
+		app.currentLogLines = loadedLines
 		if !app.testMode {
 			app.updateDelimiter(newUpdate)
-			app.applyFilter(false)
+			app.updateDebugLoadTime()
+			app.applyFilterLocked(false)
 		}
+		app.logStateMutex.Unlock()
 	}
 }
 
 // Функция для чтения файла с опредилением кодировки в Windows
 func (app *App) loadWinFileLog(filePath string) (output []byte, stringErrors string) {
+	app.logStateMutex.Lock()
 	app.lastContainerizationSystem = ""
+	app.logStateMutex.Unlock()
 	if filePath == "" {
 		return nil, "file not selected"
 	}
@@ -4290,7 +4127,7 @@ func (app *App) loadWinFileLog(filePath string) (output []byte, stringErrors str
 	if err != nil {
 		return nil, fmt.Sprintf("open file: %v", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	// Получаем информацию о файле
 	stat, err := file.Stat()
 	if err != nil {
@@ -4378,45 +4215,15 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 	defer cancel()
 	// Получаем версию для проверки, что система контейнеризации установлена
 	var cmd *exec.Cmd
-	if app.sshMode {
-		if containerizationSystem == "compose" {
-			// Корректируем формат команды
-			if app.dockerCompose == "docker compose" {
-				cmd = exec.CommandContext(
-					ctx,
-					"ssh", append(app.sshOptions,
-						"docker", "compose", "version",
-					)...)
-			} else {
-				cmd = exec.CommandContext(
-					ctx,
-					"ssh", append(app.sshOptions,
-						app.dockerCompose, "version",
-					)...)
-			}
+	if containerizationSystem == "compose" {
+		// Корректируем формат команды
+		if app.dockerCompose == "docker compose" {
+			cmd = app.sshExec(ctx, "docker", "compose", "version")
 		} else {
-			cmd = exec.CommandContext(
-				ctx,
-				"ssh", append(app.sshOptions,
-					containerizationSystem, "version",
-				)...)
+			cmd = app.sshExec(ctx, app.dockerCompose, "version")
 		}
 	} else {
-		if containerizationSystem == "compose" {
-			if app.dockerCompose == "docker compose" {
-				cmd = exec.Command(
-					"docker", "compose", "version",
-				)
-			} else {
-				cmd = exec.Command(
-					app.dockerCompose, "version",
-				)
-			}
-		} else {
-			cmd = exec.Command(
-				containerizationSystem, "version",
-			)
-		}
+		cmd = app.sshExec(ctx, containerizationSystem, "version")
 	}
 	if app.logging {
 		slog.Info(cmd.String(), "action", "Check the binary")
@@ -4438,17 +4245,20 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 				}
 				output, err := cmd.CombinedOutput()
 				if err != nil {
-					fmt.Fprintln(vError, "\033[31mError connection to the Kubernetes cluster\033[0m")
+					_, _ = fmt.Fprintln(vError, "\033[31mError connection to the Kubernetes cluster\033[0m")
+					app.logStateMutex.Lock()
 					app.currentLogLines = []string{string(output)}
-					app.applyFilter(false)
+					app.updateDebugLoadTime()
+					app.applyFilterLocked(false)
+					app.logStateMutex.Unlock()
 				}
 			} else {
-				fmt.Fprintln(vError, "\033[31m"+containerizationSystem+" not installed (environment not found)\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31m"+containerizationSystem+" not installed (environment not found)\033[0m")
 			}
 		case "compose":
-			fmt.Fprintln(vError, "\033[31m"+app.dockerCompose+" not installed (environment not found)\033[0m")
+			_, _ = fmt.Fprintln(vError, "\033[31m"+app.dockerCompose+" not installed (environment not found)\033[0m")
 		default:
-			fmt.Fprintln(vError, "\033[31m"+containerizationSystem+" not installed (environment not found)\033[0m")
+			_, _ = fmt.Fprintln(vError, "\033[31m"+containerizationSystem+" not installed (environment not found)\033[0m")
 		}
 		return
 	}
@@ -4465,114 +4275,42 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 	switch containerizationSystem {
 	case "kubectl":
 		// Получаем список подов из k8s
-		if app.sshMode {
-			cmd = exec.CommandContext(
-				ctx,
-				"ssh", append(app.sshOptions,
-					containerizationSystem, "get", "pods", "--context", app.kubernetesContext, app.kubernetesNamespace,
-					"-o", "'jsonpath={range .items[*]}{.metadata.uid} {.metadata.name} {.status.phase} {.metadata.namespace}{\"\\n\"}{end}'",
-				)...)
-		} else {
-			cmd = exec.CommandContext(
-				ctx,
-				containerizationSystem, "get", "pods", "--context", app.kubernetesContext, app.kubernetesNamespace,
-				"-o", "jsonpath={range .items[*]}{.metadata.uid} {.metadata.name} {.status.phase} {.metadata.namespace}{\"\\n\"}{end}",
-			)
-		}
+		cmd = app.sshExec(ctx,
+			containerizationSystem, "get", "pods", "--context", app.kubernetesContext, app.kubernetesNamespace,
+			"-o", "jsonpath={range .items[*]}{.metadata.uid} {.metadata.name} {.status.phase} {.metadata.namespace}{\"\\n\"}{end}")
 	case "compose":
-		if app.sshMode {
-			// Корректируем положение флага context в команде compose (после docker и перед context)
-			if app.dockerCompose == "docker-compose" {
-				cmd = exec.CommandContext(
-					ctx,
-					"ssh", append(app.sshOptions,
-						app.dockerCompose,
-						"--context", app.dockerContext, "ls", "-a",
-					)...)
-			} else {
-				cmd = exec.CommandContext(
-					ctx,
-					"ssh", append(app.sshOptions,
-						"docker",
-						"--context", app.dockerContext, "compose", "ls", "-a",
-					)...)
-			}
+		// Корректируем положение флага context в команде compose (после docker и перед context)
+		if app.dockerCompose == "docker-compose" {
+			cmd = app.sshExec(ctx,
+				app.dockerCompose,
+				"--context", app.dockerContext, "ls", "-a")
 		} else {
-			if app.dockerCompose == "docker-compose" {
-				cmd = exec.CommandContext(
-					ctx,
-					app.dockerCompose,
-					"--context", app.dockerContext, "ls", "-a",
-				)
-			} else {
-				cmd = exec.CommandContext(
-					ctx,
-					"docker",
-					"--context", app.dockerContext, "compose", "ls", "-a",
-				)
-			}
+			cmd = app.sshExec(ctx,
+				"docker",
+				"--context", app.dockerContext, "compose", "ls", "-a")
 		}
 
 	case "podman":
 		// #38 Отключаем использование контекста в Podman, если он не задан
 		if app.podmanContext == "" {
-			if app.sshMode {
-				cmd = exec.CommandContext(
-					ctx,
-					"ssh", append(app.sshOptions,
-						containerizationSystem,
-						"ps", "-a",
-						"--format", "'{{.ID}} {{.Names}} {{.State}}'",
-					)...)
-			} else {
-				cmd = exec.CommandContext(
-					ctx,
-					containerizationSystem,
-					"ps", "-a",
-					"--format", "{{.ID}} {{.Names}} {{.State}}",
-				)
-			}
+			cmd = app.sshExec(ctx,
+				containerizationSystem,
+				"ps", "-a",
+				"--format", "{{.ID}} {{.Names}} {{.State}}")
 		} else {
-			if app.sshMode {
-				cmd = exec.CommandContext(
-					ctx,
-					"ssh", append(app.sshOptions,
-						containerizationSystem,
-						"--context", app.podmanContext,
-						"ps", "-a",
-						"--format", "'{{.ID}} {{.Names}} {{.State}}'",
-					)...)
-			} else {
-				cmd = exec.CommandContext(
-					ctx,
-					containerizationSystem,
-					"--context", app.podmanContext,
-					"ps", "-a",
-					"--format", "{{.ID}} {{.Names}} {{.State}}",
-				)
-			}
+			cmd = app.sshExec(ctx,
+				containerizationSystem,
+				"--context", app.podmanContext,
+				"ps", "-a",
+				"--format", "{{.ID}} {{.Names}} {{.State}}")
 		}
 	// Docker case
 	default:
-		if app.sshMode {
-			cmd = exec.CommandContext(
-				ctx,
-				"ssh", append(app.sshOptions,
-					containerizationSystem,
-					"--context", app.dockerContext,
-					"ps", "-a",
-					// Добавляем кавычки для передаваемых через пробел параметров в ssh
-					"--format", "'{{.ID}} {{.Names}} {{.State}}'",
-				)...)
-		} else {
-			cmd = exec.CommandContext(
-				ctx,
-				containerizationSystem,
-				"--context", app.dockerContext,
-				"ps", "-a",
-				"--format", "{{.ID}} {{.Names}} {{.State}}",
-			)
-		}
+		cmd = app.sshExec(ctx,
+			containerizationSystem,
+			"--context", app.dockerContext,
+			"ps", "-a",
+			"--format", "{{.ID}} {{.Names}} {{.State}}")
 	}
 	// Ожидаем выполнение в течение 2-х секунд
 	cmd.WaitDelay = 2 * time.Second
@@ -4588,9 +4326,9 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 			vError.FrameColor = app.dockerFrameColor
 			vError.Highlight = false
 			if containerizationSystem == "kubectl" {
-				fmt.Fprintln(vError, "\033[31mUnable to access the Kubernetes cluster\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mUnable to access the Kubernetes cluster\033[0m")
 			} else {
-				fmt.Fprintln(vError, "\033[31mAccess denied or "+containerizationSystem+" service stopped\033[0m")
+				_, _ = fmt.Fprintln(vError, "\033[31mAccess denied or "+containerizationSystem+" service stopped\033[0m")
 			}
 			return
 		} else {
@@ -4635,7 +4373,7 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 			vError, _ := app.gui.View("docker")
 			vError.Clear()
 			vError.Highlight = false
-			fmt.Fprintln(vError, "\033[32mNo running containers\033[0m")
+			_, _ = fmt.Fprintln(vError, "\033[32mNo running containers\033[0m")
 			return
 		} else {
 			vError, _ := app.gui.View("docker")
@@ -4653,6 +4391,9 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 		idName := scanner.Text()
 		parts := strings.Fields(idName)
 		if idName != "" && !serviceMap[idName] {
+			if len(parts) == 0 {
+				continue
+			}
 			serviceMap[idName] = true
 			var containerName string
 			var containerStatus string
@@ -4662,6 +4403,9 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 				// Собираем все статусы в одну строку
 				containerStatus = strings.Join(parts[1:], " ")
 			} else {
+				if len(parts) < 3 {
+					continue
+				}
 				containerName = parts[1]
 				containerStatus = parts[2]
 			}
@@ -4724,7 +4468,7 @@ func (app *App) loadDockerContainer(containerizationSystem string) {
 			}
 			// Фиксируем название namespace для k8s
 			var namespace string
-			if containerizationSystem != "kubectl" || parts[3] == "" {
+			if containerizationSystem != "kubectl" || len(parts) < 4 || parts[3] == "" {
 				namespace = ""
 			} else {
 				namespace = parts[3]
@@ -4754,7 +4498,7 @@ func (app *App) updateDockerContainerList() {
 	v.Clear()
 	visibleEnd := min(app.startDockerContainers+app.maxVisibleDockerContainers, len(app.dockerContainers))
 	for i := app.startDockerContainers; i < visibleEnd; i++ {
-		fmt.Fprintln(v, app.dockerContainers[i].name)
+		_, _ = fmt.Fprintln(v, app.dockerContainers[i].name)
 	}
 }
 
@@ -4835,15 +4579,11 @@ func (app *App) selectDocker(g *gocui.Gui, v *gocui.View) error {
 	if err != nil {
 		return err
 	}
-	if app.fastMode {
-		go func() {
-			app.loadDockerLogs(strings.TrimSpace(line), true)
-		}()
-	} else {
-		app.loadDockerLogs(strings.TrimSpace(line), true)
-	}
 	app.lastWindow = "docker"
 	app.lastSelected = strings.TrimSpace(line)
+	app.loadLogAsync(func() {
+		app.loadDockerLogs(strings.TrimSpace(line), true)
+	})
 	return nil
 }
 
@@ -4854,12 +4594,23 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 	}
 	app.debugStartTime = time.Now()
 	containerizationSystem := app.selectContainerizationSystem
+	// Накапливаем строки локально, чтобы не менять общее состояние во время чтения
+	var loadedLines []string
+	// Флаг инкрементального чтения хвоста json-файла контейнера (только новые байты)
+	appendMode := false
+	// Фиксируем предыдущий размер файла до его перезаписи (для чтения только новых байт)
+	prevSizeFile := app.lastSizeFile
+	// Контейнеры compose для уникальной покраски префиксов
+	var composeContainers []string
+	var updateComposeColors bool
 	// Сохраняем систему контейнеризации для автообновления при смене окна
+	app.logStateMutex.Lock()
 	if newUpdate {
 		app.lastContainerizationSystem = app.selectContainerizationSystem
 	} else {
 		containerizationSystem = app.lastContainerizationSystem
 	}
+	app.logStateMutex.Unlock()
 	// Обновляем статус с названием источника журнала (имя контейнера)
 	if !app.testMode {
 		v, err := app.gui.View("logs")
@@ -4903,16 +4654,7 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 	var readFileContainer bool
 	if containerizationSystem == "docker" && !app.dockerStreamLogs && app.dockerContext == "default" {
 		// Получаем путь к журналу контейнера в файловой системе по id с помощью метода docker cli
-		var cmd *exec.Cmd
-		if app.sshMode {
-			cmd = exec.CommandContext(
-				ctx,
-				"ssh", append(app.sshOptions,
-					"docker", "inspect", "--format", "{{.LogPath}}", containerId,
-				)...)
-		} else {
-			cmd = exec.Command("docker", "inspect", "--format", "{{.LogPath}}", containerId)
-		}
+		cmd := app.sshExec(ctx, "docker", "inspect", "--format", "{{.LogPath}}", containerId)
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Reading "+containerName+" container logs from file system")
 		}
@@ -4920,29 +4662,54 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 		if err != nil && !app.testMode {
 			v, _ := app.gui.View("logs")
 			v.Clear()
-			fmt.Fprintln(v, "\033[31mError get log path via docker inspect:", err, "\033[0m")
+			_, _ = fmt.Fprintln(v, "\033[31mError get log path via docker inspect:", err, "\033[0m")
 			return
 		}
 		if err != nil && app.testMode {
 			log.Print("Error: get log path via docker inspect. ", err)
 		}
 		logFilePath := strings.TrimSpace(string(logFilePathBytes))
-		// Читаем файл с конца с помощью tail
-		if app.sshMode {
-			cmd = exec.CommandContext(
-				ctx,
-				"ssh", append(app.sshOptions,
-					"tail", "-n", app.logViewCount, logFilePath,
-				)...)
-		} else {
-			cmd = exec.Command("tail", "-n", app.logViewCount, logFilePath)
+		// Для локального чтения заранее определяем изменения файла, чтобы дочитывать только новые байты и пропускать чтение без изменений
+		if !app.sshMode {
+			app.updateFile = false
+			fileInfo, statErr := app.statFile(logFilePath)
+			if statErr != nil {
+				// Ошибка доступа к файлу - попытаемся прочитать как обычно, ошибка чтения запустит fallback к потоку
+				app.updateFile = true
+			} else if newUpdate || fileInfo.ModTime() != app.lastDateUpdateFile || fileInfo.Size() != app.lastSizeFile {
+				app.lastDateUpdateFile = fileInfo.ModTime()
+				app.lastSizeFile = fileInfo.Size()
+				app.updateFile = true
+				// Файл только дополнялся (размер вырос без обрезки) - читаем только новые байты
+				if !newUpdate && fileInfo.Size() > prevSizeFile {
+					appendMode = true
+				}
+			}
 		}
-		if app.logging {
-			slog.Info(cmd.String(), "action", "Reading "+containerName+" container logs from file system")
+		// Читаем файл с конца. Для локального файла используем io_uring,
+		// а для удаленного хоста оставляем tail на той стороне SSH.
+		var output []byte
+		switch {
+		case app.sshMode:
+			cmd = app.sshExec(ctx, "tail", "-n", app.logViewCount, logFilePath)
+			if app.logging {
+				slog.Info(cmd.String(), "action", "Reading "+containerName+" container logs from file system")
+			}
+			output, err = cmd.Output()
+		case appendMode:
+			if app.logging {
+				slog.Info(logFilePath, "action", "Reading "+containerName+" container logs with io_uring (append)")
+			}
+			output, err = readFromOffset(logFilePath, prevSizeFile)
+		case app.updateFile:
+			if app.logging {
+				slog.Info(logFilePath, "action", "Reading "+containerName+" container logs with io_uring")
+			}
+			maxLines, _ := strconv.Atoi(app.logViewCount)
+			output, err = readLastLines(logFilePath, maxLines)
 		}
-		output, err := cmd.Output()
 		// Если ошибка чтения, значит нет доступа и переходим к чтению из потока
-		if err != nil && app.dockerStreamLogsStatus == "json-file" {
+		if err != nil && app.dockerStreamLogsStatus == "json" {
 			readFileContainer = false
 			app.dockerStreamLogsStatus = app.dockerStreamMode
 			app.dockerStreamLogs = true
@@ -4956,31 +4723,18 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 			}
 		} else {
 			readFileContainer = true
-			app.dockerStreamLogsStatus = "json-file"
+			app.dockerStreamLogsStatus = "json"
 		}
 		if readFileContainer {
-			// Проверяем, что есть изменения в файле при повторном считывание
-			if newUpdate {
-				// Фиксируем новую дату изменения и размер для выбранного файла
-				fileInfo, err := app.statFile(logFilePath)
-				if err != nil {
+			// Определяем изменения файла после чтения
+			if app.sshMode {
+				fileInfo, statErr := app.statFile(logFilePath)
+				if statErr != nil {
 					return
 				}
 				fileModTime := fileInfo.ModTime()
 				fileSize := fileInfo.Size()
-				app.lastDateUpdateFile = fileModTime
-				app.lastSizeFile = fileSize
-				app.updateFile = true
-			} else {
-				// Проверяем дату изменения
-				fileInfo, err := app.statFile(logFilePath)
-				if err != nil {
-					return
-				}
-				fileModTime := fileInfo.ModTime()
-				fileSize := fileInfo.Size()
-				// Обновлять файл, только если есть изменения (проверяем дату модификации и размер)
-				if fileModTime != app.lastDateUpdateFile || fileSize != app.lastSizeFile {
+				if newUpdate || fileModTime != app.lastDateUpdateFile || fileSize != app.lastSizeFile {
 					app.lastDateUpdateFile = fileModTime
 					app.lastSizeFile = fileSize
 					app.updateFile = true
@@ -5040,7 +4794,19 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 					formattedLines = append(formattedLines, formattedLine)
 					// Если это последняя строка в выводе, добавляем перенос строки
 				}
-				app.currentLogLines = formattedLines
+				if appendMode {
+					// Дописываем только новые отформатированные строки к текущему хвосту
+					loadedLines = make([]string, 0, len(app.currentLogLines)+len(formattedLines))
+					loadedLines = append(loadedLines, app.currentLogLines...)
+					loadedLines = append(loadedLines, formattedLines...)
+					// Ограничиваем хвост количеством строк logViewCount (отбрасываем самые старые)
+					maxLines, _ := strconv.Atoi(app.logViewCount)
+					if len(loadedLines) > maxLines {
+						loadedLines = loadedLines[len(loadedLines)-maxLines:]
+					}
+				} else {
+					loadedLines = formattedLines
+				}
 			}
 		}
 	}
@@ -5060,211 +4826,86 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 		case "kubectl":
 			// Собираем timezone с учетом смещения UTC
 			sinceTimestamp := app.sinceFilterText + "T00:00:00" + app.timezoneFilter
-			// Формируем команду kubectl с нужными ключами и предварительно извлеченным namespace при выборе пода
-			if app.sshMode {
-				if app.sinceDateFilterMode {
-					cmd = exec.CommandContext(
-						ctx,
-						"ssh", append(app.sshOptions,
-							containerizationSystem, "logs",
-							"--since-time", sinceTimestamp,
-							"--context", app.kubernetesContext, "-n", namespace,
-							"--ignore-errors=true", "--insecure-skip-tls-verify-backend=true",
-							"--all-containers=true", "--prefix=true",
-							"--timestamps=true", "--tail", app.logViewCount, containerId,
-						)...)
-				} else {
-					cmd = exec.CommandContext(
-						ctx,
-						"ssh", append(app.sshOptions,
-							containerizationSystem, "logs",
-							"--context", app.kubernetesContext, "-n", namespace,
-							"--ignore-errors=true", "--insecure-skip-tls-verify-backend=true",
-							"--all-containers=true", "--prefix=true",
-							"--timestamps=true", "--tail", app.logViewCount, containerId,
-						)...)
-				}
-			} else {
-				if app.sinceDateFilterMode {
-					cmd = exec.CommandContext(
-						ctx,
-						containerizationSystem, "logs",
-						"--since-time", sinceTimestamp,
-						"--context", app.kubernetesContext, "-n", namespace,
-						"--ignore-errors=true", "--insecure-skip-tls-verify-backend=true",
-						"--all-containers=true", "--prefix=true",
-						"--timestamps=true", "--tail", app.logViewCount, containerId,
-					)
-				} else {
-					cmd = exec.CommandContext(
-						ctx,
-						containerizationSystem, "logs",
-						"--context", app.kubernetesContext, "-n", namespace,
-						"--ignore-errors=true", "--insecure-skip-tls-verify-backend=true",
-						"--all-containers=true", "--prefix=true",
-						"--timestamps=true", "--tail", app.logViewCount, containerId,
-					)
-				}
+			// Формируем флаги для команды kubectl с предварительно извлеченным namespace при выборе пода
+			args := []string{
+				containerizationSystem, "logs",
+				"--context", app.kubernetesContext,
+				"-n", namespace,
+				"--tail", app.logViewCount,
+				"--all-containers=true",
+				"--prefix=true",
+				"--ignore-errors=true",
+				"--insecure-skip-tls-verify-backend=true",
+				"--timestamps=true",
 			}
+			// Добавляем фильтрацию по дате
+			if app.sinceDateFilterMode {
+				args = append([]string{
+					containerizationSystem,
+					"logs",
+					"--since-time",
+					sinceTimestamp,
+				}, args[2:]...)
+			}
+			// Добавляем флаг для отображения логов предыдущего инстанса контейнеров пода (#98)
+			if app.kubernetesPreviousPods == "previous" {
+				args = append(args, "--previous")
+			}
+			args = append(args, containerId)
+			cmd = app.sshExec(ctx, args[0], args[1:]...)
 		case "compose":
 			// Сначала получаем список контейнеров в стеке Compose
 			if newUpdate {
-				containerNameArr := app.getContainersFromCompose(containerId)
-				// Предварительно очищаем карту
-				clear(app.uniquePrefixColorMap)
-				// Заполняем карту уникальных цветов для уникальной покраски названия контейнеров в префиксах compose
-				for _, containerName := range containerNameArr {
-					if containerName != "" {
-						newColor := uniquePrefixColorArr[len(app.uniquePrefixColorMap)%len(uniquePrefixColorArr)]
-						app.uniquePrefixColorMap[containerName] = newColor
-					}
-				}
+				composeContainers = app.getContainersFromCompose(containerId)
+				updateComposeColors = true
 			}
 			sinceTimestamp := app.sinceFilterText + "T00:00:00" + app.timezoneFilter
 			untilTimestamp := app.untilFilterText + "T00:00:00" + app.timezoneFilter
-			if app.sshMode {
-				if app.dockerCompose == "docker compose" {
-					switch {
-					case app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--since", sinceTimestamp,
-								"--until", untilTimestamp,
-								"--tail", app.logViewCount,
-							)...,
-						)
-					case app.sinceDateFilterMode && !app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--since", sinceTimestamp,
-								"--tail", app.logViewCount,
-							)...,
-						)
-					case !app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--until", untilTimestamp,
-								"--tail", app.logViewCount,
-							)...,
-						)
-					default:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--tail", app.logViewCount,
-							)...,
-						)
-					}
-				} else {
-					switch {
-					case app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--since", sinceTimestamp,
-								"--until", untilTimestamp,
-								"--tail", app.logViewCount,
-							)...,
-						)
-					case app.sinceDateFilterMode && !app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--since", sinceTimestamp,
-								"--tail", app.logViewCount,
-							)...,
-						)
-					case !app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--until", untilTimestamp,
-								"--tail", app.logViewCount,
-							)...,
-						)
-					default:
-						cmd = exec.CommandContext(
-							ctx,
-							"ssh", append(app.sshOptions,
-								app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-								"--tail", app.logViewCount,
-							)...,
-						)
-					}
+			if app.dockerCompose == "docker compose" {
+				switch {
+				case app.sinceDateFilterMode && app.untilDateFilterMode:
+					cmd = app.sshExec(ctx,
+						"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--since", sinceTimestamp,
+						"--until", untilTimestamp,
+						"--tail", app.logViewCount)
+				case app.sinceDateFilterMode && !app.untilDateFilterMode:
+					cmd = app.sshExec(ctx,
+						"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--since", sinceTimestamp,
+						"--tail", app.logViewCount)
+				case !app.sinceDateFilterMode && app.untilDateFilterMode:
+					cmd = app.sshExec(ctx,
+						"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--until", untilTimestamp,
+						"--tail", app.logViewCount)
+				default:
+					cmd = app.sshExec(ctx,
+						"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--tail", app.logViewCount)
 				}
 			} else {
-				if app.dockerCompose == "docker compose" {
-					switch {
-					case app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--since", sinceTimestamp,
-							"--until", untilTimestamp,
-							"--tail", app.logViewCount,
-						)
-					case app.sinceDateFilterMode && !app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--since", sinceTimestamp,
-							"--tail", app.logViewCount,
-						)
-					case !app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--until", untilTimestamp,
-							"--tail", app.logViewCount,
-						)
-					default:
-						cmd = exec.CommandContext(
-							ctx,
-							"docker", "--context", app.dockerContext, "compose", "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--tail", app.logViewCount,
-						)
-					}
-				} else {
-					switch {
-					case app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--since", sinceTimestamp,
-							"--until", untilTimestamp,
-							"--tail", app.logViewCount,
-						)
-					case app.sinceDateFilterMode && !app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--since", sinceTimestamp,
-							"--tail", app.logViewCount,
-						)
-					case !app.sinceDateFilterMode && app.untilDateFilterMode:
-						cmd = exec.CommandContext(
-							ctx,
-							app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--until", untilTimestamp,
-							"--tail", app.logViewCount,
-						)
-					default:
-						cmd = exec.CommandContext(
-							ctx,
-							app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
-							"--tail", app.logViewCount,
-						)
-					}
+				switch {
+				case app.sinceDateFilterMode && app.untilDateFilterMode:
+					cmd = app.sshExec(ctx,
+						app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--since", sinceTimestamp,
+						"--until", untilTimestamp,
+						"--tail", app.logViewCount)
+				case app.sinceDateFilterMode && !app.untilDateFilterMode:
+					cmd = app.sshExec(ctx,
+						app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--since", sinceTimestamp,
+						"--tail", app.logViewCount)
+				case !app.sinceDateFilterMode && app.untilDateFilterMode:
+					cmd = app.sshExec(ctx,
+						app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--until", untilTimestamp,
+						"--tail", app.logViewCount)
+				default:
+					cmd = app.sshExec(ctx,
+						app.dockerCompose, "--context", app.dockerContext, "--project-name", containerId, "logs", "--timestamps", "--no-color",
+						"--tail", app.logViewCount)
 				}
 			}
 		// Podman and Docker case
@@ -5302,30 +4943,8 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 					cmdOptions, "logs", "--timestamps", "--tail", app.logViewCount,
 				)
 			}
-			// Добавляем ssh параметры
-			if app.sshMode {
-				cmdOptions = append([]string{containerizationSystem}, cmdOptions...)
-				cmdOptions = append(app.sshOptions, cmdOptions...)
-				// ssh sshOptions containerizationSystem cmdOptions containerId
-				cmd = exec.CommandContext(
-					ctx,
-					"ssh",
-					append(
-						cmdOptions,
-						containerId,
-					)...,
-				)
-			} else {
-				// containerizationSystem cmdOptions containerId
-				cmd = exec.CommandContext(
-					ctx,
-					containerizationSystem,
-					append(
-						cmdOptions,
-						containerId,
-					)...,
-				)
-			}
+			// Формируем команду: containerizationSystem cmdOptions containerId
+			cmd = app.sshExec(ctx, containerizationSystem, append(cmdOptions, containerId)...)
 		}
 		if app.logging {
 			slog.Info(cmd.String(), "action", "Reading "+containerName+" container logs")
@@ -5342,8 +4961,10 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 		case app.dockerStreamMode == "stdout" || containerizationSystem == "compose" || containerizationSystem == "kubectl":
 			// Читаем стандартный вывод
 			stdoutPipe, _ := cmd.StdoutPipe()
-			cmd.Start()
+			_ = cmd.Start()
 			stdoutBytes, stdoutErr = io.ReadAll(stdoutPipe)
+			// Дожидаемся завершения процесса, чтобы освободить ресурсы
+			_ = cmd.Wait()
 			stdoutLines := strings.Split(string(stdoutBytes), "\n")
 			// Удаляем последнюю пустую строку
 			if len(stdoutLines) > 0 && stdoutLines[len(stdoutLines)-1] == "" {
@@ -5375,6 +4996,9 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 					case "compose":
 						// Сначала извлекаем имя сервиса
 						parts1 := strings.SplitN(line, " | ", 2)
+						if len(parts1) < 2 {
+							continue
+						}
 						// Затем извлекаем timestamp
 						parts2 := strings.SplitN(parts1[1], " ", 2)
 						tsStr := strings.TrimSpace(parts2[0])
@@ -5382,6 +5006,9 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 					case "kubectl":
 						// Сначала извлекаем префикс (название пода и контейнера в формате [pod/<podName>/<containerName>])
 						parts1 := strings.SplitN(line, "] ", 2)
+						if len(parts1) < 2 {
+							continue
+						}
 						// Затем извлекаем timestamp
 						parts2 := strings.SplitN(parts1[1], " ", 2)
 						tsStr := strings.TrimSpace(parts2[0])
@@ -5414,6 +5041,8 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 			stderrPipe, _ := cmd.StderrPipe()
 			_ = cmd.Start()
 			stderrBytes, stderrErr = io.ReadAll(stderrPipe)
+			// Дожидаемся завершения процесса, чтобы освободить ресурсы
+			_ = cmd.Wait()
 			stderrLines := strings.Split(string(stderrBytes), "\n")
 			// Формируем итоговый массив
 			for _, line := range stderrLines {
@@ -5455,7 +5084,7 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 				if !app.testMode {
 					v, _ := app.gui.View("logs")
 					v.Clear()
-					fmt.Fprintln(v, "\033[31mError getting logs from", containerName, "(id:", containerId, ")", "container.\033[0m")
+					_, _ = fmt.Fprintln(v, "\033[31mError getting logs from", containerName, "(id:", containerId, ")", "container.\033[0m")
 					return
 				} else {
 					log.Print("Error: getting logs from ", containerName, " (id:", containerId, ")", " container.")
@@ -5537,13 +5166,28 @@ func (app *App) loadDockerLogs(containerName string, newUpdate bool) {
 				finalLines = append(finalLines, finalLine)
 			}
 		}
-		app.currentLogLines = finalLines
+		loadedLines = finalLines
+	}
+	app.logStateMutex.Lock()
+	if updateComposeColors {
+		// Предварительно очищаем карту
+		clear(app.uniquePrefixColorMap)
+		// Заполняем карту уникальных цветов для уникальной покраски названия контейнеров в префиксах compose
+		for _, containerName := range composeContainers {
+			if containerName != "" {
+				newColor := uniquePrefixColorArr[len(app.uniquePrefixColorMap)%len(uniquePrefixColorArr)]
+				app.uniquePrefixColorMap[containerName] = newColor
+			}
+		}
 	}
 	// Обновляем фильтр и делиметр всегда для потоков ИЛИ если есть изменения в файле при его чтение
 	if !readFileContainer || (readFileContainer && app.updateFile) || containerizationSystem != "docker" {
+		app.currentLogLines = loadedLines
 		app.updateDelimiter(newUpdate)
-		app.applyFilter(false)
+		app.updateDebugLoadTime()
+		app.applyFilterLocked(false)
 	}
+	app.logStateMutex.Unlock()
 }
 
 // Функция для получения массива из названия контейнеров в заданном проекте Compose
@@ -5551,36 +5195,14 @@ func (app *App) getContainersFromCompose(projectName string) []string {
 	var cmd *exec.Cmd
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if app.sshMode {
-		if app.dockerCompose == "docker-compose" {
-			cmd = exec.CommandContext(
-				ctx,
-				"ssh", append(app.sshOptions,
-					app.dockerCompose,
-					"--context", app.dockerContext, "--project-name", projectName, "ps", "-a", "--services",
-				)...)
-		} else {
-			cmd = exec.CommandContext(
-				ctx,
-				"ssh", append(app.sshOptions,
-					"docker",
-					"--context", app.dockerContext, "compose", "--project-name", projectName, "ps", "-a", "--services",
-				)...)
-		}
+	if app.dockerCompose == "docker-compose" {
+		cmd = app.sshExec(ctx,
+			app.dockerCompose,
+			"--context", app.dockerContext, "--project-name", projectName, "ps", "-a", "--services")
 	} else {
-		if app.dockerCompose == "docker-compose" {
-			cmd = exec.CommandContext(
-				ctx,
-				app.dockerCompose,
-				"--context", app.dockerContext, "--project-name", projectName, "ps", "-a", "--services",
-			)
-		} else {
-			cmd = exec.CommandContext(
-				ctx,
-				"docker",
-				"--context", app.dockerContext, "compose", "--project-name", projectName, "ps", "-a", "--services",
-			)
-		}
+		cmd = app.sshExec(ctx,
+			"docker",
+			"--context", app.dockerContext, "compose", "--project-name", projectName, "ps", "-a", "--services")
 	}
 	cmd.WaitDelay = 2 * time.Second
 	if app.logging {
@@ -5656,9 +5278,9 @@ func (app *App) createFilterEditor(window string) gocui.Editor {
 			if len(buffer) > 0 && cursor > 0 {
 				position := strings.LastIndex(buffer[0:cursor], " ")
 				if position == -1 {
-					v.SetCursor(0, 0)
+					_ = v.SetCursor(0, 0)
 				} else {
-					v.SetCursor(position, 0)
+					_ = v.SetCursor(position, 0)
 				}
 			}
 			return
@@ -5669,9 +5291,9 @@ func (app *App) createFilterEditor(window string) gocui.Editor {
 			if len(buffer) > 0 && cursor < len(buffer) {
 				position := strings.Index(buffer[cursor:len(buffer)-1], " ")
 				if position == -1 {
-					v.SetCursor(len(buffer), 0)
+					_ = v.SetCursor(len(buffer), 0)
 				} else {
-					v.SetCursor(cursor+position+1, 0)
+					_ = v.SetCursor(cursor+position+1, 0)
 				}
 			}
 			return
@@ -5688,12 +5310,28 @@ func (app *App) createFilterEditor(window string) gocui.Editor {
 		case "logs":
 			// Обновляем текст в буфере
 			app.filterText = strings.TrimSpace(v.Buffer())
-			// Применяем функцию фильтрации к выводу записей журнала
-			app.applyFilter(true)
+			// Применяем функцию фильтрации к выводу записей журнала с задержкой (дебаунс)
+			app.scheduleFilterDebounce()
 		case "lists":
 			app.filterListText = strings.TrimSpace(v.Buffer())
 			app.applyFilterList()
 		}
+	})
+}
+
+// Планирование применения фильтра с задержкой, чтобы не пересчитывать вывод на каждое нажатие до срабатывания таймера (#91)
+func (app *App) scheduleFilterDebounce() {
+	// Отменяем предыдущий отложенный запуск, если он еще не сработал
+	if app.filterDebounceTimer != nil {
+		app.filterDebounceTimer.Stop()
+	}
+	// Планируем новое применение фильтра через заданную задержку
+	app.filterDebounceTimer = time.AfterFunc(app.filterDebounce, func() {
+		// Выполняем применение фильтра в основном цикле gocui
+		app.gui.Update(func(g *gocui.Gui) error {
+			app.applyFilter(true)
+			return nil
+		})
 	})
 }
 
@@ -5719,8 +5357,8 @@ func (app *App) timestampFilterEditor(window string) gocui.Editor {
 				app.sinceDateFilterMode = false
 				v.FrameColor = app.errorColor
 				v.Clear()
-				fmt.Fprint(v, "⎯")
-				app.updateFilterStatus()
+				_, _ = fmt.Fprint(v, app.sinceFilterText)
+				app.updateStatusFilterByDate()
 				return
 			// Игнорируем другие символы
 			default:
@@ -5734,10 +5372,10 @@ func (app *App) timestampFilterEditor(window string) gocui.Editor {
 			app.sinceFilterDate = filterDate
 			app.sinceFilterText = filterText
 			v.Clear()
-			fmt.Fprint(v, app.sinceFilterText)
+			_, _ = fmt.Fprint(v, app.sinceFilterText)
 			app.sinceDateFilterMode = true
 			v.FrameColor = app.selectedFrameColor
-			app.updateFilterStatus()
+			app.updateStatusFilterByDate()
 		case "untilFilter":
 			switch {
 			case key == gocui.KeyArrowRight || ch == customRight:
@@ -5748,8 +5386,8 @@ func (app *App) timestampFilterEditor(window string) gocui.Editor {
 				app.untilDateFilterMode = false
 				v.FrameColor = app.errorColor
 				v.Clear()
-				fmt.Fprint(v, "⎯")
-				app.updateFilterStatus()
+				_, _ = fmt.Fprint(v, app.untilFilterText)
+				app.updateStatusFilterByDate()
 				return
 			default:
 				return
@@ -5761,10 +5399,10 @@ func (app *App) timestampFilterEditor(window string) gocui.Editor {
 			app.untilFilterDate = filterDate
 			app.untilFilterText = filterText
 			v.Clear()
-			fmt.Fprint(v, app.untilFilterText)
+			_, _ = fmt.Fprint(v, app.untilFilterText)
 			app.untilDateFilterMode = true
 			v.FrameColor = app.selectedFrameColor
-			app.updateFilterStatus()
+			app.updateStatusFilterByDate()
 		}
 	})
 }
@@ -5780,20 +5418,15 @@ func (app *App) switchDate(inputDate time.Time, up bool) (time.Time, string) {
 	return outDate, outDate.Format("2006-01-02")
 }
 
-// Функция для обновления статуса работы фильтра по дате
-func (app *App) updateFilterStatus() {
-	switch {
-	case app.sinceDateFilterMode && !app.untilDateFilterMode:
-		app.filterByDateStatus = "since only"
-	case !app.sinceDateFilterMode && app.untilDateFilterMode:
-		app.filterByDateStatus = "until only"
-	case app.sinceDateFilterMode && app.untilDateFilterMode:
-		app.filterByDateStatus = "since and until"
-	case !app.sinceDateFilterMode && !app.untilDateFilterMode:
-		app.filterByDateStatus = "false"
+// Функция для определения цвета окна фильтра по дате - красный, если фильтр не активен (#95)
+func (app *App) dateFilterFrameColor(enabled bool, selected bool) gocui.Attribute {
+	if !enabled {
+		return app.errorColor
 	}
-	app.updateStatus()
-	app.updateLogsView(false)
+	if selected {
+		return app.selectedFrameColor
+	}
+	return app.frameColor
 }
 
 // Функция для обновления всех параметров в статусе
@@ -5802,31 +5435,168 @@ func (app *App) updateStatus() {
 	if err != nil {
 		return
 	}
-	vStatus.Clear()
-	fmt.Fprintf(vStatus,
-		" Tail mode: \033[32m%t\033[0m (\033[32m%s\033[0m lines) | "+
-			"Update interval: \033[32m%d\033[0m sec | "+
-			"Color mode: \033[32m%s\033[0m | "+
-			"Filter by date: \033[32m%s\033[0m | "+
-			"Filter by priority/boot: \033[32m%s\033[0m/\033[32m%s\033[0m | "+
-			"Show timestamp: \033[32m%t\033[0m \n "+
-			"SSH mode: \033[32m%s\033[0m | "+
-			"Docker mode/context: \033[32m%s\033[0m/\033[32m%s\033[0m | "+
-			"Kubernetes context/namespace: \033[32m%s\033[0m/\033[32m%s\033[0m",
-		app.autoScroll,
-		logViewCountMap[app.logViewCount],
+	app.renderStatus(vStatus)
+}
+
+// Функция для отображения статуса (#97)
+func (app *App) renderStatus(v *gocui.View) {
+	help := ""
+	key := strings.TrimSpace(config.Hotkeys.ShowHelp)
+	if key != "" {
+		help = "Help " + strings.ToUpper(key)
+	}
+	lines := statusInt(app.logViewCount)
+	if lines == "" {
+		lines = app.logViewCount
+	}
+	v.Clear()
+	_, _ = fmt.Fprintf(v,
+		" \033[36m▌\033[0m\033[36m STREAM\033[0m"+
+			" \033[1mUpdate\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Lines\033[0m \033[33m%s\033[0m"+
+			" \033[2m•\033[0m\033[1m Interval\033[0m \033[33m%ds\033[0m"+
+			" \033[2m•\033[0m\033[1m Color\033[0m %s"+
+			" \033[2m│\033[0m\033[1;36m FILTER\033[0m"+
+			" \033[1mIgnore case\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Date\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Priority\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Boot\033[0m %s\n",
+		statusBool(app.autoScroll),
+		lines,
 		app.logUpdateSeconds,
-		app.colorMode,
-		app.filterByDateStatus,
-		app.journalPriority,
-		app.journalBoot,
-		app.timestampDocker,
-		app.sshStatus,
-		app.dockerStreamLogsStatus,
-		app.dockerContext,
-		app.kubernetesContext,
-		app.kubernetesNamespaceStatus,
+		statusBool(!app.colorModeDisable),
+		statusBool(app.ignoreCaseFilter),
+		statusString(app.filterByDateStatus),
+		statusString(app.journalPriority),
+		statusString(app.filterByBootStatus),
 	)
+	line := fmt.Sprintf(
+		" \033[36m▌\033[0m\033[36m SSH\033[0m %s"+
+			" \033[2m│\033[0m\033[36m DOCKER\033[0m"+
+			" \033[1mContext\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Source\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Timestamp\033[0m %s"+
+			" \033[2m│\033[0m\033[36m K8S\033[0m"+
+			" \033[1mContext\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Namespace\033[0m %s"+
+			" \033[2m•\033[0m\033[1m Pod\033[0m %s",
+		statusString(app.sshStatus),
+		statusString(app.dockerContext),
+		statusString(app.dockerStreamLogsStatus),
+		statusBool(app.timestampDocker),
+		statusString(app.kubernetesContext),
+		statusString(app.kubernetesNamespaceStatus),
+		statusString(app.kubernetesPreviousPods),
+	)
+	if help == "" {
+		_, _ = fmt.Fprintln(v, line)
+		return
+	}
+	width, _ := v.Size()
+	padding := width - utf8.RuneCountInString(ansiEscape.ReplaceAllString(line, "")) - utf8.RuneCountInString(help)
+	if padding < 1 {
+		padding = 1
+	}
+	_, _ = fmt.Fprintln(v, line+strings.Repeat(" ", padding)+"\033[2m"+help+"\033[0m")
+}
+
+// Функция для форматирования булевых значений в статусе
+func statusBool(value bool) string {
+	if value {
+		return "\033[32mon\033[0m"
+	}
+	return "\033[33moff\033[0m"
+}
+
+// Функция для округления тысячных значений в статусе
+func statusInt(value string) string {
+	if strings.HasSuffix(value, "000") {
+		return strings.TrimSuffix(value, "000") + "K"
+	}
+	return value
+}
+
+// Функция для форматирования строковых значений в статусе
+func statusString(value string) string {
+	switch value {
+	case "":
+		return "\033[2m—\033[0m"
+	case "true":
+		return "\033[32m" + "on" + "\033[0m" // Green
+	case "false":
+		return "\033[33m" + "off" + "\033[0m" // Yellow
+	case "stream", "since", "until", "since & until", "current":
+		return "\033[32m" + value + "\033[0m" // Green
+	case "all", "default", "debug":
+		return "\033[2m" + value + "\033[0m" // grey
+	case "info", "notice":
+		return "\033[34m" + value + "\033[0m" // Blue
+	case "warning", "previous", "json":
+		return "\033[33m" + value + "\033[0m" // Yellow
+	case "err", "crit", "alert", "emerg":
+		return "\033[31m" + value + "\033[0m" // Red
+	default:
+		return "\033[33m" + value + "\033[0m" // Yellow
+	}
+}
+
+func (app *App) setStatusDateFilter() {
+	switch {
+	case app.sinceDateFilterMode && !app.untilDateFilterMode:
+		app.filterByDateStatus = "since"
+	case !app.sinceDateFilterMode && app.untilDateFilterMode:
+		app.filterByDateStatus = "until"
+	case app.sinceDateFilterMode && app.untilDateFilterMode:
+		app.filterByDateStatus = "since & until"
+	case !app.sinceDateFilterMode && !app.untilDateFilterMode:
+		app.filterByDateStatus = "false"
+	}
+}
+
+func (app *App) setStatusBootFilter() {
+	switch app.journalBootPeriod {
+	case "0":
+		app.filterByBootStatus = "current"
+	case "-1":
+		app.filterByBootStatus = "previous"
+	default:
+		app.filterByBootStatus = app.journalBootPeriod
+	}
+}
+
+// Определяет период загрузки системы: приоритет у явно переданного флага, иначе значение из конфигурации
+func resolveJournalBoot(flagPassed bool, flagValue, configValue string) string {
+	if flagPassed {
+		return flagValue
+	}
+	if configValue != "" {
+		return configValue
+	}
+	return flagValue
+}
+
+// Возвращает следующее значение периода загрузки системы для хоткея
+func nextJournalBoot(current, initial string, initialSet bool) string {
+	switch current {
+	case "all":
+		return "0"
+	case "0":
+		return "-1"
+	case "-1":
+		if initialSet {
+			return initial
+		}
+		return "all"
+	default:
+		return "all"
+	}
+}
+
+// Функция для обновления статуса работы фильтра по дате
+func (app *App) updateStatusFilterByDate() {
+	app.setStatusDateFilter()
+	app.updateStatus()
+	app.updateLogsView(false)
 }
 
 // Функция для фильтрации всех списоков журналов
@@ -5897,38 +5667,72 @@ func (app *App) applyFilterList() {
 	}
 }
 
-// Функция проверки исполняемого файла
-func (app *App) checkBin(commands []string) (string, error) {
-	var binName string
-	for _, command := range commands {
-		cmd := exec.Command(command, "--version")
-		if app.logging {
-			slog.Info(cmd.String(), "action", "Check the binary")
-		}
-		_, err := cmd.Output()
-		if err == nil {
-			binName = command
-			break
-		}
+func (app *App) filterLine(line, mode, filter, exactFilter string, regex *regexp.Regexp) string {
+	switch mode {
+	case "fuzzy":
+		return app.fuzzyFilter(line, filter)
+	case "regex":
+		return app.regexFilter(line, regex)
+	default:
+		return app.exactFilter(line, exactFilter)
 	}
-	// Возвращяем название бинарного файла для использования или выводим интерфейс ошибки на 3 секунды
-	if len(binName) > 0 {
-		return binName, nil
-	} else {
-		if !app.testMode {
-			go func() {
-				errorText := strings.Join(commands, " and ") + " not found in environment"
-				app.showInterfaceInfo(g, true, errorText)
-				time.Sleep(3 * time.Second)
-				app.closeInfo(g)
-			}()
+}
+
+func (app *App) filterLines(input []string, mode, filter, exactFilter string, regex *regexp.Regexp) []string {
+	workers := min(commandLineWorkers(), len(input))
+	if workers <= 1 || len(input) < 2048 {
+		output := make([]string, 0, len(input))
+		for _, line := range input {
+			if filtered := app.filterLine(line, mode, filter, exactFilter, regex); filtered != "" {
+				output = append(output, filtered)
+			}
 		}
-		return "", errors.New("binary file not found in environment")
+		return output
 	}
+	parts := make([][]string, workers)
+	chunkSize := (len(input) + workers - 1) / workers
+	var workerGroup sync.WaitGroup
+	workerGroup.Add(workers)
+	for worker := range workers {
+		start := worker * chunkSize
+		end := min(start+chunkSize, len(input))
+		go func() {
+			defer workerGroup.Done()
+			part := make([]string, 0, end-start)
+			for _, line := range input[start:end] {
+				if filtered := app.filterLine(line, mode, filter, exactFilter, regex); filtered != "" {
+					part = append(part, filtered)
+				}
+			}
+			parts[worker] = part
+		}()
+	}
+	workerGroup.Wait()
+	outputSize := 0
+	for _, part := range parts {
+		outputSize += len(part)
+	}
+	output := make([]string, 0, outputSize)
+	for _, part := range parts {
+		output = append(output, part...)
+	}
+	return output
+}
+
+// Обновляем время загрузки журнала (#92)
+func (app *App) updateDebugLoadTime() {
+	app.debugLoadTime = time.Since(app.debugStartTime).Truncate(time.Millisecond).String()
 }
 
 // Функция для фильтрации записей текущего журнала + покраска
 func (app *App) applyFilter(color bool) {
+	app.logStateMutex.Lock()
+	defer app.logStateMutex.Unlock()
+	app.applyFilterLocked(color)
+}
+
+// Фильтрация и покраска при удерживаемой блокировке состояния вывода
+func (app *App) applyFilterLocked(color bool) {
 	filter := app.filterText
 	var skip = false
 	var size int
@@ -5944,74 +5748,48 @@ func (app *App) applyFilter(color bool) {
 		}
 		// Если текст фильтра не менялся и позиция курсора не в самом конце журнала, то пропускаем фильтрацию и покраску при пролистывании
 		vLogs, _ := app.gui.View("logs")
-		_, viewHeight := vLogs.Size()
+		_, viewHeight = vLogs.Size()
 		size = app.logScrollPos + viewHeight + 1
-		if app.lastFilterText == filter && size < len(app.filteredLogLines) {
+		if app.lastFilterText == filter && app.lastFilterMode == app.selectFilterMode && size < len(app.filteredLogLines) {
 			skip = true
 		}
-		// Фиксируем текущий текст из фильтра
+		// Фиксируем текущий текст и режим фильтра
 		app.lastFilterText = filter
+		app.lastFilterMode = app.selectFilterMode
 	}
 	// Фильтруем и красим, только если это не скроллинг
 	if !skip {
-		// Debug end load time
-		endLoadTime := time.Since(app.debugStartTime)
-		// Фиксируем время окончания загрузки журнала
-		app.debugLoadTime = endLoadTime.Truncate(time.Millisecond).String()
 		// Debug start color time
 		// Фиксируем время начала покраски журнала
-		startTime := time.Now()
+		// startTime := time.Now()
 		// Если текст фильтра пустой или равен любому символу для regex, возвращяем вывод без фильтрации
-		if filter == "" || (filter == "." && app.selectFilterMode == "regex") ||
-			// Если длинна текста меньше флага минального кол-ва символов фильтра, пропускаем фильтрацию
-			len(filter) < app.minSymbolFilter {
-			app.filteredLogLines = app.currentLogLines
+		// ИЛИ если длинна текста меньше флага минального кол-ва символов фильтра, пропускаем фильтрацию
+		if filter == "" || (filter == "." && app.selectFilterMode == "regex") || len(filter) < app.minSymbolFilter {
+			app.filteredLogLines = append([]string(nil), app.currentLogLines...)
 		} else {
-			app.filteredLogLines = make([]string, 0)
-			// Опускаем регистр ввода текста для фильтра
-			filter = strings.ToLower(filter)
 			// Проверка регулярного выражения
 			var regex *regexp.Regexp
 			if app.selectFilterMode == "regex" {
-				// Добавляем флаг для нечувствительности к регистру по умолчанию
-				filter = "(?i)" + filter
-				// Компилируем регулярное выражение
-				regex, err = regexp.Compile(filter)
+				// Компилируем и проверяем регулярное выражение
+				regex, err = compileFilterRegex(filter, app.ignoreCaseFilter)
 				// В случае синтаксической ошибки регулярного выражения, красим окно красным цветом и завершаем цикл
 				if err != nil && !app.testMode {
 					v, _ := app.gui.View("filter")
 					v.FrameColor = app.errorColor
 					return
 				}
-				if err != nil && !app.testMode {
+				if err != nil && app.testMode {
 					log.Print("Error: regex syntax")
 					return
 				}
 			}
-			// Проходимся по каждой строке
-			for _, line := range app.currentLogLines {
-				switch app.selectFilterMode {
-				// Fuzzy (неточный поиск без учета регистра)
-				case "fuzzy":
-					outputLine := app.fuzzyFilter(line, filter)
-					if outputLine != "" {
-						app.filteredLogLines = append(app.filteredLogLines, outputLine)
-					}
-				// Regex (с использованием регулярных выражений и без учета регистра по умолчанию)
-				case "regex":
-					outputLine := app.regexFilter(line, regex)
-					if outputLine != "" {
-						app.filteredLogLines = append(app.filteredLogLines, outputLine)
-					}
-				// Default (точный поиск с учетом регистра)
-				default:
-					filter = app.filterText
-					if filter == "" || strings.Contains(line, filter) {
-						lineColor := strings.ReplaceAll(line, filter, "\x1b[0;44m"+filter+"\033[0m")
-						app.filteredLogLines = append(app.filteredLogLines, lineColor)
-					}
-				}
-			}
+			app.filteredLogLines = app.filterLines(
+				app.currentLogLines,
+				app.selectFilterMode,
+				filter,
+				app.filterText,
+				regex,
+			)
 		}
 		// Если последняя строка не содержит пустую строку, то добавляем две пустые строки или одну по умолчанию
 		if len(app.filteredLogLines) > 0 && app.filteredLogLines[len(app.filteredLogLines)-1] != "" {
@@ -6019,57 +5797,28 @@ func (app *App) applyFilter(color bool) {
 		} else {
 			app.filteredLogLines = append(app.filteredLogLines, "")
 		}
-		// Определяем режим покраски или пропускаем
-		switch app.colorMode {
-		case "default":
-			app.filteredLogLines = app.mainColor(app.filteredLogLines)
-		case "tailspin":
-			// Проверяем, что tailspin или tspin установлен в системе
-			binName, err := app.checkBin([]string{"tailspin", "tspin"})
-			if err == nil {
-				cmd := exec.Command(binName)
-				logLines := strings.Join(app.filteredLogLines, "\n")
-				// Создаем пайп для передачи данных
-				cmd.Stdin = bytes.NewBufferString(logLines)
-				var out bytes.Buffer
-				cmd.Stdout = &out
-				// Если ошибка, пропускаем покраску
-				if err := cmd.Run(); err == nil {
-					colorLogLines := strings.Split(out.String(), "\n")
-					app.filteredLogLines = colorLogLines
-				}
-			}
-		case "bat":
-			binName, err := app.checkBin([]string{"bat", "batcat"})
-			if err == nil {
-				cmd := exec.Command(
-					binName,
-					"--language=log",
-					"--paging=never",
-					"--style=plain",
-					"--color=always",
-					"--decorations=always",
-					"--theme=ansi",
-				)
-				logLines := strings.Join(app.filteredLogLines, "\n")
-				// Создаем пайп для передачи данных
-				cmd.Stdin = bytes.NewBufferString(logLines)
-				var out bytes.Buffer
-				cmd.Stdout = &out
-				// Если ошибка, пропускаем покраску
-				if err := cmd.Run(); err == nil {
-					colorLogLines := strings.Split(out.String(), "\n")
-					app.filteredLogLines = colorLogLines
-				}
+		// Копируем данные после фильтрации в слайс для покраски
+		app.coloredLogLines = make([]string, len(app.filteredLogLines))
+		// Запускаем покраску, если она не отключена в конфигурации/флагом и не в тестовом режиме
+		app.lazyColor = !app.colorModeDisable && !app.testMode
+		if app.lazyColor {
+			// Красим только видимое окно в updateLogsViewLocked (#92)
+			app.logColored = make([]bool, len(app.filteredLogLines))
+		} else {
+			copy(app.coloredLogLines, app.filteredLogLines)
+			app.logColored = nil
+			// Покраска в тестовом режиме или при отключенной покраске
+			if !app.colorModeDisable {
+				app.coloredLogLines = app.mainColor(app.coloredLogLines)
 			}
 		}
-		// Debug end time
-		endTime := time.Since(startTime)
-		app.debugColorTime = endTime.Truncate(time.Millisecond).String()
+		// Debug end color time
+		// endTime := time.Since(startTime)
+		// app.debugColorTime = endTime.Truncate(time.Millisecond).String()
 	}
 	// Debug: корректируем текущую позицию скролла, если размер массива стал меньше
-	if size > len(app.filteredLogLines) {
-		newScrollPos := len(app.filteredLogLines) - viewHeight
+	if size > len(app.coloredLogLines) {
+		newScrollPos := len(app.coloredLogLines) - viewHeight
 		app.logScrollPos = max(newScrollPos, 0)
 	}
 	// Обновляем автоскролл (всегда опускаем вывод в самый низ) для отображения отфильтрованных записей
@@ -6082,16 +5831,65 @@ func (app *App) applyFilter(color bool) {
 		}
 		app.updateStatus()
 		app.logScrollPos = 0
-		app.updateLogsView(true)
+		app.updateLogsViewLocked(true)
 	}
 }
 
-// Fyzzy: Функция для неточного поиска (параметры: строка из цикла и текст фильтрации)
+// Функция фильтрации для точного поиска
+func (app *App) exactFilter(line, exactFilter string) string {
+	// Регистронезависимый поиск и покраска всех вхождений (#94)
+	if app.ignoreCaseFilter {
+		filterLower := strings.ToLower(exactFilter)
+		lineLower := strings.ToLower(line)
+		if !strings.Contains(lineLower, filterLower) {
+			return ""
+		}
+		// Если смена регистра меняет длину строки (Unicode)
+		if len(lineLower) != len(line) || len(filterLower) != len(exactFilter) {
+			return strings.ReplaceAll(lineLower, filterLower, "\x1b[0;44m"+filterLower+"\033[0m")
+		}
+		var result strings.Builder
+		result.Grow(len(line))
+		last := 0
+		// Ищем все вхождения без учета регистра
+		for start := 0; ; {
+			idx := strings.Index(lineLower[start:], filterLower)
+			if idx == -1 {
+				break
+			}
+			start += idx
+			result.WriteString(line[last:start])
+			result.WriteString("\x1b[0;44m")
+			result.WriteString(line[start : start+len(exactFilter)])
+			result.WriteString("\033[0m")
+			last = start + len(exactFilter)
+			start = last
+		}
+		result.WriteString(line[last:])
+		return result.String()
+	}
+	// Режим по умолчанию
+	if strings.Contains(line, exactFilter) {
+		return strings.ReplaceAll(line, exactFilter, "\x1b[0;44m"+exactFilter+"\033[0m")
+	}
+	return ""
+}
+
+// Функция фильтрации для неточного поиска (параметры: строка из цикла и текст фильтрации)
 func (app *App) fuzzyFilter(inputLine, filter string) string {
 	// Разбиваем текст фильтра на массив из строк
 	filterWords := strings.Fields(filter)
-	// Опускаем регистр текущей строки цикла
-	lineLower := strings.ToLower(inputLine)
+	// Опускаем регистр при фильтрации с использованием флага -i/--ignore-case-filter (#94)
+	if app.ignoreCaseFilter {
+		for i := range filterWords {
+			filterWords[i] = strings.ToLower(filterWords[i])
+		}
+	}
+	// Опускаем регистр текущей строки цикла при включенном игнорировании регистра (#94)
+	lineLower := inputLine
+	if app.ignoreCaseFilter {
+		lineLower = strings.ToLower(inputLine)
+	}
 	var match = true
 	// Проверяем, если строка не содержит хотя бы одно слово из фильтра, то пропускаем строку
 	for _, word := range filterWords {
@@ -6108,12 +5906,19 @@ func (app *App) fuzzyFilter(inputLine, filter string) string {
 		originalLine := inputLine
 		// Проходимся по всем словосочетаниям фильтра (массив через пробел) для позиционирования покраски
 		for _, word := range filterWords {
-			wordLower := strings.ToLower(word)
+			wordLower := word
+			if app.ignoreCaseFilter {
+				wordLower = strings.ToLower(word)
+			}
 			start := 0
 			// Ищем все вхождения слова в строке с учетом регистра
 			for {
 				// Находим индекс вхождения с учетом регистра
-				idx := strings.Index(strings.ToLower(originalLine[start:]), wordLower)
+				compareLine := originalLine[start:]
+				if app.ignoreCaseFilter {
+					compareLine = strings.ToLower(compareLine)
+				}
+				idx := strings.Index(compareLine, wordLower)
 				if idx == -1 {
 					break // Если больше нет вхождений, выходим
 				}
@@ -6133,172 +5938,417 @@ func (app *App) fuzzyFilter(inputLine, filter string) string {
 	}
 }
 
-// Regex: Функция для поска с использованием регулярных выражений (параметры: строка из цикла и скомпилированное регулярное выражение)
+// Функция компиляции регулярного выражения для фильтрации в режиме regex
+func compileFilterRegex(filter string, ignoreCase bool) (*regexp.Regexp, error) {
+	// Добавляем флаг для игнорирования регистра (#94)
+	if ignoreCase {
+		filter = "(?i)" + filter
+	}
+	return regexp.Compile(filter)
+}
+
+// Функция фильтрации с использованием регулярных выражений (параметры: строка из цикла и скомпилированное регулярное выражение)
 func (app *App) regexFilter(inputLine string, regex *regexp.Regexp) string {
 	// Проверяем, что строка подходит под регулярное выражение
 	if regex.MatchString(inputLine) {
 		// Находим все найденные совпадени
-		matches := regex.FindAllString(inputLine, -1)
+		// matches := regex.FindAllString(inputLine, -1)
+		// Находим первое совпадение (FindString вместо FindAllString для экономии памяти)
+		match := regex.FindString(inputLine)
 		// Красим только первое найденное совпадение
-		inputLine = strings.ReplaceAll(inputLine, matches[0], "\x1b[0;44m"+matches[0]+"\033[0m")
+		// inputLine = strings.ReplaceAll(inputLine, matches[0], "\x1b[0;44m"+matches[0]+"\033[0m")
+		inputLine = strings.ReplaceAll(inputLine, match, "\x1b[0;44m"+match+"\033[0m")
 		return inputLine
 	} else {
 		return ""
 	}
 }
 
-// -f/--command-fuzzy
-func (app *App) commandLineFuzzy(filter string, color bool) {
+const (
+	commandReadSize   = 256 * 1024
+	commandBatchLines = 512
+)
+
+func tailBytes(input []byte, maxLines int) []byte {
+	if maxLines <= 0 || len(input) == 0 {
+		return nil
+	}
+	remaining := maxLines
+	index := len(input) - 1
+	if input[index] == '\n' {
+		index--
+	}
+	for ; index >= 0; index-- {
+		if input[index] != '\n' {
+			continue
+		}
+		remaining--
+		if remaining == 0 {
+			return input[index+1:]
+		}
+	}
+	return input
+}
+
+// readLastLines uses offset reads from the end of a regular file, avoiding a
+// tail subprocess and avoiding reads of old data that cannot reach the screen.
+func readLastLines(path string, maxLines int) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() == 0 || maxLines <= 0 {
+		return nil, nil
+	}
+
+	const blockSize int64 = 1024 * 1024
+	reader := iouring.NewFileReaderAt(file)
+	defer func() { _ = reader.Close() }()
+	chunks := make([][]byte, 0, 4)
+	totalSize := 0
+	newlineCount := 0
+	end := info.Size()
+
+	for end > 0 && newlineCount <= maxLines {
+		start := max(end-blockSize, 0)
+		chunk := make([]byte, int(end-start))
+		n, readErr := reader.ReadAt(chunk, start)
+		if n > 0 {
+			chunk = chunk[:n]
+			chunks = append(chunks, chunk)
+			totalSize += n
+			newlineCount += bytes.Count(chunk, []byte{'\n'})
+		}
+		end = start
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				return nil, readErr
+			}
+			break
+		}
+	}
+
+	output := make([]byte, 0, totalSize)
+	for i := len(chunks) - 1; i >= 0; i-- {
+		output = append(output, chunks[i]...)
+	}
+	return tailBytes(output, maxLines), nil
+}
+
+// Читает содержимое локального файла начиная с указанного смещения (offset) через io_uring, чтобы в tail-режиме дочитывать только новые дописанные байты (#91)
+func readFromOffset(path string, offset int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= info.Size() {
+		return nil, nil
+	}
+	reader := iouring.NewFileReaderAt(file)
+	defer func() { _ = reader.Close() }()
+	buffer := make([]byte, int(info.Size()-offset))
+	n, readErr := reader.ReadAt(buffer, offset)
+	if n > 0 {
+		buffer = buffer[:n]
+	}
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return nil, readErr
+	}
+	return buffer, nil
+}
+
+// ---------------------------------------- cli ----------------------------------------
+
+type commandLineBatch struct {
+	sequence uint64
+	lines    []string
+}
+
+type commandLineReadResult struct {
+	lines int
+	err   error
+}
+
+func commandLineWorkers() int {
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		return 1
+	}
+	return min(workers, 32)
+}
+
+func readCommandLineBatches(ctx context.Context, jobs chan<- commandLineBatch) commandLineReadResult {
+	defer close(jobs)
+	reader := iouring.NewStdinReader()
+	defer func() { _ = reader.Close() }()
+
+	readBuffer := make([]byte, commandReadSize)
+	pending := make([]byte, 0, commandReadSize)
+	batch := make([]string, 0, commandBatchLines)
+	var sequence uint64
+	totalLines := 0
+
+	sendBatch := func() bool {
+		if len(batch) == 0 {
+			return true
+		}
+		job := commandLineBatch{sequence: sequence, lines: batch}
+		select {
+		case jobs <- job:
+			sequence++
+			batch = make([]string, 0, commandBatchLines)
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	for {
+		n, readErr := reader.Read(readBuffer)
+		if n > 0 {
+			searchStart := len(pending)
+			pending = append(pending, readBuffer[:n]...)
+			lineStart := 0
+			for i := searchStart; i < len(pending); i++ {
+				if pending[i] != '\n' {
+					continue
+				}
+				lineEnd := i
+				if lineEnd > lineStart && pending[lineEnd-1] == '\r' {
+					lineEnd--
+				}
+				batch = append(batch, string(pending[lineStart:lineEnd]))
+				totalLines++
+				lineStart = i + 1
+				if len(batch) == commandBatchLines && !sendBatch() {
+					return commandLineReadResult{lines: totalLines, err: ctx.Err()}
+				}
+			}
+			if lineStart > 0 {
+				remaining := copy(pending, pending[lineStart:])
+				pending = pending[:remaining]
+			}
+			// Flush complete lines from every read. Slow producers therefore get
+			// output immediately, while fast sources still arrive in large batches.
+			if !sendBatch() {
+				return commandLineReadResult{lines: totalLines, err: ctx.Err()}
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				return commandLineReadResult{lines: totalLines, err: readErr}
+			}
+			break
+		}
+	}
+
+	if len(pending) > 0 {
+		if pending[len(pending)-1] == '\r' {
+			pending = pending[:len(pending)-1]
+		}
+		batch = append(batch, string(pending))
+		totalLines++
+	}
+	if !sendBatch() {
+		return commandLineReadResult{lines: totalLines, err: ctx.Err()}
+	}
+	return commandLineReadResult{lines: totalLines}
+}
+
+func (app *App) processCommandLine(transform func(string) string, color bool) {
 	stat, err := os.Stdin.Stat()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
-	if (stat.Mode() & os.ModeCharDevice) != 0 {
+	if stat.Mode()&os.ModeCharDevice != 0 {
 		fmt.Fprintln(os.Stderr, "No data. Use pipe to transfer data.")
 		return
 	}
-	scanner := bufio.NewScanner(os.Stdin)
-	var inputLines []string
-	for scanner.Scan() {
-		inputLines = append(inputLines, scanner.Text())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	workers := commandLineWorkers()
+	jobs := make(chan commandLineBatch, workers*2)
+	results := make(chan commandLineBatch, workers*2)
+	readDone := make(chan commandLineReadResult, 1)
+
+	go func() {
+		readDone <- readCommandLineBatches(ctx, jobs)
+	}()
+
+	var workerGroup sync.WaitGroup
+	workerGroup.Add(workers)
+	for range workers {
+		go func() {
+			defer workerGroup.Done()
+			for job := range jobs {
+				output := make([]string, 0, len(job.lines))
+				for _, line := range job.lines {
+					if transform != nil {
+						line = transform(line)
+						if line == "" {
+							continue
+						}
+					}
+					if color {
+						line = app.lineColor(line)
+					}
+					output = append(output, line)
+				}
+				job.lines = output
+				select {
+				case results <- job:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
 	}
-	if err := scanner.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return
-	}
-	if len(inputLines) == 0 {
-		fmt.Fprintln(os.Stderr)
-		return
-	}
-	for _, line := range inputLines {
-		outputLine := app.fuzzyFilter(line, filter)
-		if outputLine != "" {
-			app.filteredLogLines = append(app.filteredLogLines, outputLine)
+	go func() {
+		workerGroup.Wait()
+		close(results)
+	}()
+
+	output := bufio.NewWriterSize(os.Stdout, 1024*1024)
+	nextSequence := uint64(0)
+	pendingResults := make(map[uint64][]string, workers)
+	var outputErr error
+	writeLines := func(lines []string) {
+		if outputErr != nil {
+			return
+		}
+		for _, line := range lines {
+			if _, outputErr = output.WriteString(line); outputErr != nil {
+				cancel()
+				return
+			}
+			if outputErr = output.WriteByte('\n'); outputErr != nil {
+				cancel()
+				return
+			}
+		}
+		// Bound latency for producers that deliver one or a few lines at a time.
+		if outputErr = output.Flush(); outputErr != nil {
+			cancel()
 		}
 	}
-	// Если передан второй параметр (аргумент color), используем функцию покраски
-	if color {
-		app.commandLineColor(true)
+
+	for result := range results {
+		pendingResults[result.sequence] = result.lines
+		for {
+			lines, ok := pendingResults[nextSequence]
+			if !ok {
+				break
+			}
+			delete(pendingResults, nextSequence)
+			writeLines(lines)
+			nextSequence++
+		}
+	}
+	_ = output.Flush()
+	var readResult commandLineReadResult
+	if outputErr == nil {
+		readResult = <-readDone
 	} else {
-		for _, line := range app.filteredLogLines {
-			fmt.Println(line)
+		// Do not wait on a slow upstream after the downstream side of the pipe
+		// has closed. Process exit will cancel an in-flight kernel read.
+		select {
+		case readResult = <-readDone:
+		default:
+			return
 		}
 	}
+	if readResult.err != nil && !errors.Is(readResult.err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, readResult.err)
+	} else if readResult.lines == 0 {
+		fmt.Fprintln(os.Stderr)
+	}
+	if outputErr != nil && !errors.Is(outputErr, syscall.EPIPE) {
+		fmt.Fprintln(os.Stderr, outputErr)
+	}
+}
+
+// -e/--command-exact
+func (app *App) commandLineExact(filter string, color bool) {
+	app.processCommandLine(func(line string) string {
+		return app.filterLine(line, "exact", filter, filter, nil)
+	}, color)
+}
+
+// -f/--command-fuzzy
+func (app *App) commandLineFuzzy(filter string, color bool) {
+	app.processCommandLine(func(line string) string {
+		return app.fuzzyFilter(line, filter)
+	}, color)
 }
 
 // -r/--command-regex
 func (app *App) commandLineRegex(regex *regexp.Regexp, color bool) {
-	stat, err := os.Stdin.Stat()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return
-	}
-	if (stat.Mode() & os.ModeCharDevice) != 0 {
-		fmt.Fprintln(os.Stderr, "No data. Use pipe to transfer data.")
-		return
-	}
-	scanner := bufio.NewScanner(os.Stdin)
-	var inputLines []string
-	for scanner.Scan() {
-		inputLines = append(inputLines, scanner.Text())
-	}
-	if err := scanner.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return
-	}
-	if len(inputLines) == 0 {
-		fmt.Fprintln(os.Stderr)
-		return
-	}
-	for _, line := range inputLines {
-		outputLine := app.regexFilter(line, regex)
-		if outputLine != "" {
-			app.filteredLogLines = append(app.filteredLogLines, outputLine)
-		}
-	}
-	if color {
-		app.commandLineColor(true)
-	} else {
-		for _, line := range app.filteredLogLines {
-			fmt.Println(line)
-		}
-	}
+	app.processCommandLine(func(line string) string {
+		return app.regexFilter(line, regex)
+	}, color)
 }
 
-// ---------------------------------------- Coloring/Highlighting ----------------------------------------
+// ---------------------------------------- Color/Highlight ----------------------------------------
 
 // Функция для покраски вывода в режиме командной строки
 func (app *App) commandLineColor(fromFilter bool) {
-	var inputColoring []string
-	// Извлекаем текст после фильтрации
-	if fromFilter {
-		inputColoring = app.mainColor(app.filteredLogLines)
-	} else {
-		// Проверяем, подключен ли stdin через pipe или перенаправлен
-		stat, err := os.Stdin.Stat()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
-		// Проверяем, пуст ли stdin (например, если нет pipe или перенаправления)
-		if (stat.Mode() & os.ModeCharDevice) != 0 {
-			fmt.Fprintln(os.Stderr, "No data. Use pipe to transfer data.")
-			return
-		}
-		scanner := bufio.NewScanner(os.Stdin)
-		var inputLines []string
-		for scanner.Scan() {
-			inputLines = append(inputLines, scanner.Text())
-		}
-		if err := scanner.Err(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return
-		}
-		if len(inputLines) == 0 {
-			fmt.Fprintln(os.Stderr)
-			return
-		}
-		inputColoring = app.mainColor(inputLines)
+	if !fromFilter {
+		app.processCommandLine(nil, true)
+		return
 	}
-	// Выводим построчно
-	for _, line := range inputColoring {
-		fmt.Println(line)
+	output := bufio.NewWriterSize(os.Stdout, 1024*1024)
+	for _, line := range app.mainColor(app.coloredLogLines) {
+		_, _ = output.WriteString(line)
+		_ = output.WriteByte('\n')
 	}
+	_ = output.Flush()
 }
 
 // (1) Основная функция покраски
 func (app *App) mainColor(inputText []string) []string {
-	// Максимальное количество потоков
-	const maxWorkers = 10
-	// Канал для передачи индексов всех строк
-	tasks := make(chan int, len(inputText))
-	// Срез для хранения обработанных строк
 	colorLogLines := make([]string, len(inputText))
-	// Объявляем группу ожидания для синхронизации всех горутин (воркеров)
+	if len(inputText) == 0 {
+		return colorLogLines
+	}
+
+	workers := min(commandLineWorkers(), len(inputText))
+	if workers == 1 {
+		for i, line := range inputText {
+			colorLogLines[i] = app.lineColor(line)
+		}
+		return colorLogLines
+	}
+
+	// Give each worker a contiguous range. This removes the large per-line task
+	// channel and WaitGroup traffic while retaining deterministic output order.
+	chunkSize := (len(inputText) + workers - 1) / workers
 	var wg sync.WaitGroup
-	// Создаем maxWorkers горутин, где каждая будет обрабатывать задачи из канала tasks
-	for range maxWorkers {
+	wg.Add(workers)
+	for worker := range workers {
+		start := worker * chunkSize
+		end := min(start+chunkSize, len(inputText))
 		go func() {
-			// Горутина будет работать, пока в канале tasks есть задачи
-			for index := range tasks {
-				// Обрабатываем строку и сохраняем результат по соответствующему индексу
+			defer wg.Done()
+			for index := start; index < end; index++ {
 				colorLogLines[index] = app.lineColor(inputText[index])
-				// Уменьшаем счетчик задач в группе ожидания.
-				wg.Done()
 			}
 		}()
 	}
-	// Добавляем задачи в канал
-	for i := range inputText {
-		// Увеличиваем счетчик задач в группе ожидания
-		wg.Add(1)
-		// Передаем индекс строки в канал tasks
-		tasks <- i
-	}
-	// Закрываем канал задач, чтобы воркеры завершили работу после обработки всех задач
-	close(tasks)
-	// Ждем завершения всех задач
 	wg.Wait()
 	return colorLogLines
 }
@@ -6321,7 +6371,9 @@ func (app *App) lineColor(inputLine string) string {
 			if len(splitLine) >= 2 {
 				containerName = splitLine[0]
 				// Удаляем первый индекс из названия контейнера (квадратная открывающиеся скобка)
-				containerName = containerName[1:]
+				if len(containerName) > 0 {
+					containerName = containerName[1:]
+				}
 				// Удаляем название контейнера из покраски
 				inputLine = splitLine[1]
 			}
@@ -6374,7 +6426,13 @@ func (app *App) lineColor(inputLine string) string {
 
 // Игнорируем регистр и проверяем, что слово окружено не буквами и цифрами
 func (app *App) replaceWordLower(word, keyword, color string) string {
-	re := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(keyword) + `\b`)
+	cacheKey := strings.ToLower(keyword)
+	cached, ok := app.wordRegexes.Load(cacheKey)
+	if !ok {
+		compiled := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(keyword) + `\b`)
+		cached, _ = app.wordRegexes.LoadOrStore(cacheKey, compiled)
+	}
+	re := cached.(*regexp.Regexp)
 	return re.ReplaceAllStringFunc(word, func(match string) string {
 		// Если цвет содержит фон, то добавляем отступы
 		if strings.Contains(color, "30m") {
@@ -6387,6 +6445,10 @@ func (app *App) replaceWordLower(word, keyword, color string) string {
 
 // Поиск пользователей
 func (app *App) containsUser(searchWord string) bool {
+	if app.userNameSet != nil {
+		_, ok := app.userNameSet[searchWord]
+		return ok
+	}
 	return slices.Contains(app.userNameArray, searchWord)
 }
 
@@ -6561,7 +6623,7 @@ func (app *App) wordColor(inputWord string) string {
 		coloredWord = app.replaceWordLower(inputWord, "rsyslogd", "\033[36m")
 	case strings.HasPrefix(inputWordLower, "sudo:"):
 		coloredWord = app.replaceWordLower(inputWord, "sudo", "\033[36m")
-	// HTTP request methods
+	// HTTP методы запроса
 	case strings.Contains(inputWord, "GET"):
 		coloredWord = app.replaceWordLower(inputWord, "GET", "\033[42m\033[30m")
 	case strings.Contains(inputWord, "POST"):
@@ -6578,7 +6640,7 @@ func (app *App) wordColor(inputWord string) string {
 		coloredWord = app.replaceWordLower(inputWord, "CONNECT", "\033[42m\033[30m")
 	case strings.Contains(inputWord, "DELETE"):
 		coloredWord = app.replaceWordLower(inputWord, "DELETE", "\033[41m\033[30m")
-	// Статусы
+	// СТАТУСЫ в верхнем регистре
 	case strings.Contains(inputWord, "DONE"):
 		coloredWord = app.replaceWordLower(inputWord, "DONE", "\033[42m\033[30m")
 	case strings.Contains(inputWord, "WARNING"):
@@ -6615,8 +6677,8 @@ func (app *App) wordColor(inputWord string) string {
 		coloredWord = app.replaceWordLower(inputWord, "FAIL", "\033[41m\033[30m")
 	case strings.Contains(inputWord, "FATAL"):
 		coloredWord = app.replaceWordLower(inputWord, "FATAL", "\033[41m\033[30m")
-	// Желтый [33m]
-	// Известные имена: hostname и username
+	// --- ПРЕДУПРЕЖДЕНИЯ --- желтый [33m]
+	// Известные имена (hostname и username)
 	case strings.Contains(inputWord, app.hostName):
 		coloredWord = strings.ReplaceAll(inputWord, app.hostName, ""+app.hostName+"\033[0m")
 	case strings.Contains(inputWord, app.userName):
@@ -6624,9 +6686,32 @@ func (app *App) wordColor(inputWord string) string {
 	// Список пользователей из passwd
 	case app.containsUser(inputWord):
 		coloredWord = app.replaceWordLower(inputWord, inputWord, "\033[33m")
-	// Предупреждения
 	case strings.Contains(inputWordLower, "warn"):
 		words := []string{"warnings", "warning", "warn"}
+		for _, word := range words {
+			if strings.Contains(inputWordLower, word) {
+				coloredWord = app.replaceWordLower(inputWord, word, "\033[33m")
+				break
+			}
+		}
+	case strings.Contains(inputWordLower, "restart") && !app.colorActionsDisable:
+		words := []string{"restarting", "restarted", "restart"}
+		for _, word := range words {
+			if strings.Contains(inputWordLower, word) {
+				coloredWord = app.replaceWordLower(inputWord, word, "\033[33m")
+				break
+			}
+		}
+	case strings.Contains(inputWordLower, "reconnect") && !app.colorActionsDisable:
+		words := []string{"reconnection", "reconnected", "reconnecting", "reconnect"}
+		for _, word := range words {
+			if strings.Contains(inputWordLower, word) {
+				coloredWord = app.replaceWordLower(inputWord, word, "\033[33m")
+				break
+			}
+		}
+	case strings.Contains(inputWordLower, "retr") && !app.colorActionsDisable:
+		words := []string{"retries", "retried", "retrying", "retry"}
 		for _, word := range words {
 			if strings.Contains(inputWordLower, word) {
 				coloredWord = app.replaceWordLower(inputWord, word, "\033[33m")
@@ -6645,7 +6730,7 @@ func (app *App) wordColor(inputWord string) string {
 				break
 			}
 		}
-	// Красный (ошибки) [31m]
+	// --- ОШИБКИ --- красный [31m]
 	case strings.Contains(inputWordLower, "err"):
 		words := []string{"stderr", "errors", "error", "erro", "err"}
 		for _, word := range words {
@@ -6806,8 +6891,10 @@ func (app *App) wordColor(inputWord string) string {
 				break
 			}
 		}
-	case strings.Contains(inputWordLower, "denied"):
-		coloredWord = app.replaceWordLower(inputWord, "denied", "\033[31m")
+	case strings.Contains(inputWordLower, "unhealth"):
+		coloredWord = app.replaceWordLower(inputWord, "unhealth", "\033[31m")
+	case strings.Contains(inputWordLower, "unstable"):
+		coloredWord = app.replaceWordLower(inputWord, "unstable", "\033[31m")
 	case strings.Contains(inputWordLower, "unavailable"):
 		coloredWord = app.replaceWordLower(inputWord, "unavailable", "\033[31m")
 	case strings.Contains(inputWordLower, "unknown"):
@@ -6820,8 +6907,6 @@ func (app *App) wordColor(inputWord string) string {
 		coloredWord = app.replaceWordLower(inputWord, "forbidden", "\033[31m")
 	case strings.Contains(inputWordLower, "conflict"):
 		coloredWord = app.replaceWordLower(inputWord, "conflict", "\033[31m")
-	case strings.Contains(inputWordLower, "severe"):
-		coloredWord = app.replaceWordLower(inputWord, "severe", "\033[31m")
 	case strings.Contains(inputWordLower, "false"):
 		coloredWord = app.replaceWordLower(inputWord, "false", "\033[31m")
 	case strings.Contains(inputWordLower, "null"):
@@ -6830,16 +6915,7 @@ func (app *App) wordColor(inputWord string) string {
 		coloredWord = app.replaceWordLower(inputWord, "nil", "\033[31m")
 	case strings.Contains(inputWordLower, "none"):
 		coloredWord = app.replaceWordLower(inputWord, "none", "\033[31m")
-	// Исключения для синего
-	case strings.Contains(inputWordLower, "res") && !app.colorActionsDisable:
-		words := []string{"resolved", "resolving", "resolve", "restarting", "restarted", "restart"}
-		for _, word := range words {
-			if strings.Contains(inputWordLower, word) {
-				coloredWord = app.replaceWordLower(inputWord, word, "\033[36m")
-				break
-			}
-		}
-	// Зеленый (успех) [32m]
+	// --- УСПЕХ --- зеленый [32m]
 	case strings.Contains(inputWordLower, "succe"):
 		words := []string{"successfully", "successful", "succeeded", "succeed", "success"}
 		for _, word := range words {
@@ -6924,7 +7000,7 @@ func (app *App) wordColor(inputWord string) string {
 		coloredWord = app.replaceWordLower(inputWord, "true", "\033[32m")
 	case strings.Contains(inputWordLower, "done"):
 		coloredWord = app.replaceWordLower(inputWord, "done", "\033[32m")
-	// Голубой (цифры) + пурпурный [34m]
+	// Цифры - голубой [34m] + пурпурный [35m]
 	// Byte (0x04)
 	case app.hexByteRegex.MatchString(inputWord):
 		coloredWord = app.hexByteRegex.ReplaceAllStringFunc(inputWord, func(match string) string {
@@ -6961,10 +7037,10 @@ func (app *App) wordColor(inputWord string) string {
 	case app.integersInputRegex.MatchString(inputWord):
 		coloredWord = app.intColor(inputWord)
 		return coloredWord
+	// --- ДЕЙСТВИЯ --- синий [36m]
 	// Отключаем покраску действий
 	case app.colorActionsDisable:
 		break
-	// Действия [36m]
 	case strings.Contains(inputWordLower, "session"):
 		coloredWord = app.replaceWordLower(inputWord, "session", "\033[36m")
 	case strings.Contains(inputWordLower, "log"):
@@ -7199,8 +7275,51 @@ func (app *App) wordColor(inputWord string) string {
 
 // ---------------------------------------- Log output ----------------------------------------
 
+// Покраска видимого окна (#92)
+// Красим только неокрашенные строки в диапазоне
+func (app *App) ensureLogColored(start, end int) {
+	if !app.lazyColor {
+		return
+	}
+	if start < 0 {
+		start = 0
+	}
+	if end > len(app.coloredLogLines) {
+		end = len(app.coloredLogLines)
+	}
+	if start >= end {
+		return
+	}
+	// Красим чанками параллельно, сохраняя детерминированный порядок вывода
+	workers := min(commandLineWorkers(), end-start)
+	chunkSize := (end - start + workers - 1) / workers
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for worker := range workers {
+		s := start + worker*chunkSize
+		e := min(s+chunkSize, end)
+		go func() {
+			defer wg.Done()
+			for i := s; i < e; i++ {
+				if !app.logColored[i] {
+					app.coloredLogLines[i] = app.lineColor(app.filteredLogLines[i])
+					app.logColored[i] = true
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 // Функция для обновления вывода журнала (параметр для прокрутки в самый вниз)
 func (app *App) updateLogsView(lowerDown bool) {
+	app.logStateMutex.Lock()
+	defer app.logStateMutex.Unlock()
+	app.updateLogsViewLocked(lowerDown)
+}
+
+// Обновление вывода журнала при удерживаемой блокировке состояния вывода
+func (app *App) updateLogsViewLocked(lowerDown bool) {
 	// Получаем доступ к выводу журнала
 	v, err := app.gui.View("logs")
 	if err != nil {
@@ -7210,11 +7329,13 @@ func (app *App) updateLogsView(lowerDown bool) {
 	v.Clear()
 	// Получаем ширину и высоту окна
 	viewWidth, viewHeight := v.Size()
+	// Фиксируем высоту окна для копирования видимой части текста
+	app.logsViewHeight = viewHeight
 	// Опускаем в самый низ, только если это не ручной скролл (отключается параметром)
 	if lowerDown {
 		// Если количество строк больше высоты окна, опускаем в самый низ
-		if len(app.filteredLogLines) > viewHeight-1 {
-			app.logScrollPos = len(app.filteredLogLines) - viewHeight - 1
+		if len(app.coloredLogLines) > viewHeight-1 {
+			app.logScrollPos = len(app.coloredLogLines) - viewHeight - 1
 		} else {
 			app.logScrollPos = 0
 		}
@@ -7225,20 +7346,20 @@ func (app *App) updateLogsView(lowerDown bool) {
 	}
 	// Определяем количество строк для отображения, начиная с позиции logScrollPos
 	startLine := app.logScrollPos
-	endLine := min(startLine+viewHeight, len(app.filteredLogLines))
+	endLine := min(startLine+viewHeight, len(app.coloredLogLines))
 	// Учитываем auto wrap (только в конце лога) и проверяем, что журнал не пустой
-	if app.logScrollPos == len(app.filteredLogLines)-viewHeight-1 && len(app.filteredLogLines) > 0 {
-		var viewLines = 0                             // количество строк для вывода
-		var viewCounter = 0                           // обратный счетчик видимых строк для остановки
-		var viewIndex = len(app.filteredLogLines) - 1 // начальный индекс для строк с конца
-		for viewIndex >= 0 && viewIndex < len(app.filteredLogLines) {
+	if app.logScrollPos == len(app.coloredLogLines)-viewHeight-1 && len(app.coloredLogLines) > 0 {
+		var viewLines = 0                            // количество строк для вывода
+		var viewCounter = 0                          // обратный счетчик видимых строк для остановки
+		var viewIndex = len(app.coloredLogLines) - 1 // начальный индекс для строк с конца
+		for viewIndex >= 0 && viewIndex < len(app.coloredLogLines) {
 			// #45 Проверка, что индекс не вышел за пределы массива (исправлено: проверка ДО использования индекса)
 
 			// Фиксируем текущую входную строку и счетчик
 			viewLines += 1
 			viewCounter += 1
 			// Получаем длинну видимых символов в строке с конца
-			lengthLine := len([]rune(ansiEscape.ReplaceAllString(app.filteredLogLines[viewIndex], "")))
+			lengthLine := len([]rune(ansiEscape.ReplaceAllString(app.coloredLogLines[viewIndex], "")))
 			// Если длинна строки больше ширины окна, получаем количество дополнительных строк
 			if lengthLine > viewWidth && viewWidth > 0 {
 				// Увеличивая счетчик и пропускаем строки
@@ -7255,35 +7376,42 @@ func (app *App) updateLogsView(lowerDown bool) {
 			viewIndex -= 1
 		}
 		// Индекс начала печати не должен быть меньше 0
-		printStart := max(len(app.filteredLogLines)-viewLines-1, 0)
+		printStart := max(len(app.coloredLogLines)-viewLines-1, 0)
+		// Красим видимый диапазон в конце лога перед выводом
+		app.ensureLogColored(printStart, endLine)
 		for i := printStart; i < endLine; i++ {
-			fmt.Fprintln(v, app.filteredLogLines[i])
+			_, _ = fmt.Fprintln(v, app.coloredLogLines[i])
 		}
 	} else {
+		// Красим видимый диапазон перед выводом
+		app.ensureLogColored(startLine, endLine)
 		// Проходим по отфильтрованным строкам и выводим их
 		for i := startLine; i < endLine; i++ {
-			fmt.Fprintln(v, app.filteredLogLines[i])
+			_, _ = fmt.Fprintln(v, app.coloredLogLines[i])
 		}
 	}
 	// Вычисляем процент прокрутки и обновляем заголовок
 	var percentage = 0
-	if len(app.filteredLogLines) > 0 {
+	if len(app.coloredLogLines) > 0 {
 		// Стартовая позиция + размер текущего вывода логов и округляем в большую сторону (math)
-		percentage = int(math.Ceil(float64((startLine+viewHeight)*100) / float64(len(app.filteredLogLines))))
+		percentage = int(math.Ceil(float64((startLine+viewHeight)*100) / float64(len(app.coloredLogLines))))
 		if percentage > 100 {
 			v.Title = fmt.Sprintf(
-				"Logs: 100%% (%d) ["+app.debugLoadTime+"/"+app.debugColorTime+"]",
-				len(app.filteredLogLines),
+				// "Logs: 100%% (%d) ["+app.debugLoadTime+"/"+app.debugColorTime+"]",
+				"Logs: 100%% (%d) ["+app.debugLoadTime+"]",
+				len(app.coloredLogLines),
 			)
 		} else {
-			v.Title = fmt.Sprintf("Logs: %d%% (%d/%d) ["+app.debugLoadTime+"/"+app.debugColorTime+"]",
+			// v.Title = fmt.Sprintf("Logs: %d%% (%d/%d) ["+app.debugLoadTime+"/"+app.debugColorTime+"]",
+			v.Title = fmt.Sprintf("Logs: %d%% (%d/%d) ["+app.debugLoadTime+"]",
 				percentage,
 				startLine+1+viewHeight,
-				len(app.filteredLogLines),
+				len(app.coloredLogLines),
 			)
 		}
 	} else {
-		v.Title = "Logs: 0% (0) [" + app.debugLoadTime + "/" + app.debugColorTime + "]"
+		// v.Title = "Logs: 0% (0) [" + app.debugLoadTime + "/" + app.debugColorTime + "]"
+		v.Title = "Logs: 0% (0) [" + app.debugLoadTime + "]"
 	}
 	app.viewScrollLogs(percentage)
 }
@@ -7296,15 +7424,15 @@ func (app *App) viewScrollLogs(percentage int) {
 	_, viewHeight := vScroll.Size()
 	// Заполняем скролл пробелами, если вывод пустой или не выходит за пределы окна
 	if percentage == 0 || percentage > 100 {
-		fmt.Fprintln(vScroll, "▲")
+		_, _ = fmt.Fprintln(vScroll, "▲")
 		for i := 1; i < viewHeight-1; i++ {
-			fmt.Fprintln(vScroll, " ")
+			_, _ = fmt.Fprintln(vScroll, " ")
 		}
-		fmt.Fprintln(vScroll, "▼")
+		_, _ = fmt.Fprintln(vScroll, "▼")
 	} else {
 		// Рассчитываем позицию курсора (корректируем процент на размер скролла и верхней стрелки)
 		scrollPosition := (viewHeight*percentage)/100 - 3 - 1
-		fmt.Fprintln(vScroll, "▲")
+		_, _ = fmt.Fprintln(vScroll, "▲")
 		// Выводим строки с пробелами и символом █
 	for_scroll:
 		for i := 1; i < viewHeight-3; i++ {
@@ -7312,26 +7440,28 @@ func (app *App) viewScrollLogs(percentage int) {
 			switch {
 			case i == scrollPosition:
 				// Выводим скролл
-				fmt.Fprintln(vScroll, "███")
+				_, _ = fmt.Fprintln(vScroll, "███")
 			case scrollPosition <= 0 || app.logScrollPos == 0:
 				// Если вышли за пределы окна или текст находится в самом начале, устанавливаем курсор в начало
-				fmt.Fprintln(vScroll, "███")
+				_, _ = fmt.Fprintln(vScroll, "███")
 				// Остальное заполняем пробелами с учетом стрелки и курсора (-4) до последней стрелки (-1)
 				for i := 4; i < viewHeight-1; i++ {
-					fmt.Fprintln(vScroll, " ")
+					_, _ = fmt.Fprintln(vScroll, " ")
 				}
 				break for_scroll
 			default:
 				// Пробелы на остальных строках
-				fmt.Fprintln(vScroll, " ")
+				_, _ = fmt.Fprintln(vScroll, " ")
 			}
 		}
-		fmt.Fprintln(vScroll, "▼")
+		_, _ = fmt.Fprintln(vScroll, "▼")
 	}
 }
 
 // Функция для скроллинга вниз
 func (app *App) scrollDownLogs(step int) error {
+	app.logStateMutex.Lock()
+	defer app.logStateMutex.Unlock()
 	v, err := app.gui.View("logs")
 	if err != nil {
 		return err
@@ -7339,12 +7469,12 @@ func (app *App) scrollDownLogs(step int) error {
 	// Получаем высоту окна, что бы не опускать лог с пустыми строками
 	_, viewHeight := v.Size()
 	// Проверяем, что размер журнала больше размера окна
-	if len(app.filteredLogLines) > viewHeight {
+	if len(app.coloredLogLines) > viewHeight {
 		// Увеличиваем позицию прокрутки
 		app.logScrollPos += step
 		// Если достигнут конец списка, останавливаем на максимальной длинне с учетом высоты окна
-		if app.logScrollPos > len(app.filteredLogLines)-1-viewHeight {
-			app.logScrollPos = len(app.filteredLogLines) - 1 - viewHeight
+		if app.logScrollPos > len(app.coloredLogLines)-1-viewHeight {
+			app.logScrollPos = len(app.coloredLogLines) - 1 - viewHeight
 			// Включаем автоскролл (если он не отключен)
 			if !app.disableAutoScroll {
 				app.autoScroll = true
@@ -7356,13 +7486,15 @@ func (app *App) scrollDownLogs(step int) error {
 			}
 		}
 		// Вызываем функцию для обновления отображения журнала
-		app.updateLogsView(false)
+		app.updateLogsViewLocked(false)
 	}
 	return nil
 }
 
 // Функция для скроллинга вверх
 func (app *App) scrollUpLogs(step int) error {
+	app.logStateMutex.Lock()
+	defer app.logStateMutex.Unlock()
 	app.logScrollPos -= step
 	if app.logScrollPos < 0 {
 		app.logScrollPos = 0
@@ -7372,18 +7504,20 @@ func (app *App) scrollUpLogs(step int) error {
 	if !app.testMode {
 		app.updateStatus()
 	}
-	app.updateLogsView(false)
+	app.updateLogsViewLocked(false)
 	return nil
 }
 
 // Функция для переход к началу журнала
 func (app *App) pageUpLogs() {
+	app.logStateMutex.Lock()
+	defer app.logStateMutex.Unlock()
 	app.logScrollPos = 0
 	app.autoScroll = false
 	if !app.testMode {
 		app.updateStatus()
 	}
-	app.updateLogsView(false)
+	app.updateLogsViewLocked(false)
 }
 
 // Функция для очистки поля ввода фильтра вывода лога
@@ -7397,6 +7531,10 @@ func (app *App) clearFilterEditor(g *gocui.Gui) {
 	}
 	// Очищаем буфер фильтра
 	app.filterText = ""
+	// Отменяем отложенный запуск фильтра, чтобы очистка применилась мгновенно
+	if app.filterDebounceTimer != nil {
+		app.filterDebounceTimer.Stop()
+	}
 	app.applyFilter(false)
 }
 
@@ -7424,31 +7562,22 @@ func (app *App) updateLogOutput(newUpdate bool) {
 		if !app.testMode {
 			app.updateStatus()
 		}
-		switch app.lastWindow {
+		// Фиксируем состояние в основном цикле, чтобы горутина не читала его во время изменения
+		window := app.lastWindow
+		selected := app.lastSelected
+		switch window {
 		case "services":
-			if app.fastMode {
-				go func() {
-					app.loadJournalLogs(app.lastSelected, newUpdate)
-				}()
-			} else {
-				app.loadJournalLogs(app.lastSelected, newUpdate)
-			}
+			app.loadLogAsync(func() {
+				app.loadJournalLogs(selected, newUpdate)
+			})
 		case "varLogs":
-			if app.fastMode {
-				go func() {
-					app.loadFileLogs(app.lastSelected, newUpdate)
-				}()
-			} else {
-				app.loadFileLogs(app.lastSelected, newUpdate)
-			}
+			app.loadLogAsync(func() {
+				app.loadFileLogs(selected, newUpdate)
+			})
 		case "docker":
-			if app.fastMode {
-				go func() {
-					app.loadDockerLogs(app.lastSelected, newUpdate)
-				}()
-			} else {
-				app.loadDockerLogs(app.lastSelected, newUpdate)
-			}
+			app.loadLogAsync(func() {
+				app.loadDockerLogs(selected, newUpdate)
+			})
 		}
 		return nil
 	})
@@ -7474,38 +7603,30 @@ func (app *App) updateLogBackground(secondsChan chan int, newUpdate bool) {
 			ticker.Reset(time.Duration(newSeconds) * time.Second)
 		// Когда срабатывает таймер, выполняем обновление логов
 		case <-ticker.C:
-			// Обновляем журнал только если включен автоскролл
-			if app.autoScroll {
-				app.gui.Update(func(g *gocui.Gui) error {
-					switch app.lastWindow {
-					case "services":
-						if app.fastMode {
-							go func() {
-								app.loadJournalLogs(app.lastSelected, newUpdate)
-							}()
-						} else {
-							app.loadJournalLogs(app.lastSelected, newUpdate)
-						}
-					case "varLogs":
-						if app.fastMode {
-							go func() {
-								app.loadFileLogs(app.lastSelected, newUpdate)
-							}()
-						} else {
-							app.loadFileLogs(app.lastSelected, newUpdate)
-						}
-					case "docker":
-						if app.fastMode {
-							go func() {
-								app.loadDockerLogs(app.lastSelected, newUpdate)
-							}()
-						} else {
-							app.loadDockerLogs(app.lastSelected, newUpdate)
-						}
-					}
+			app.gui.Update(func(g *gocui.Gui) error {
+				// Обновляем журнал только если включен автоскролл
+				if !app.autoScroll {
 					return nil
-				})
-			}
+				}
+				// Фиксируем состояние в основном цикле, чтобы горутина не читала его во время изменения
+				window := app.lastWindow
+				selected := app.lastSelected
+				switch window {
+				case "services":
+					app.tryLoadLogAsync(func() {
+						app.loadJournalLogs(selected, newUpdate)
+					})
+				case "varLogs":
+					app.tryLoadLogAsync(func() {
+						app.loadFileLogs(selected, newUpdate)
+					})
+				case "docker":
+					app.tryLoadLogAsync(func() {
+						app.loadDockerLogs(selected, newUpdate)
+					})
+				}
+				return nil
+			})
 		}
 	}
 }
@@ -7535,6 +7656,7 @@ func (app *App) updateWindowSize(seconds int) {
 					app.maxVisibleDockerContainers = viewHeight
 				}
 				app.applyFilterList()
+				app.updateStatus()
 			}
 			// Обновляем ширину для фильтрации по дате
 			maxX, _ := g.Size()
@@ -7757,7 +7879,7 @@ func (app *App) setupKeybindings() error {
 			"kubernetesContextManager",
 			"kubernetesNamespaceManager",
 		}
-		app.gui.SetKeybinding("", customTab, altMode, func(g *gocui.Gui, v *gocui.View) error {
+		_ = app.gui.SetKeybinding("", customTab, altMode, func(g *gocui.Gui, v *gocui.View) error {
 			return app.nextViewManager(g, v, views)
 		})
 		customBackTab, altMode := getHotkey(config.Hotkeys.BackSwitchWindows, "shift+tab")
@@ -7767,7 +7889,7 @@ func (app *App) setupKeybindings() error {
 			"dockerContextManager",
 			"sshManager",
 		}
-		app.gui.SetKeybinding("", customBackTab, altMode, func(g *gocui.Gui, v *gocui.View) error {
+		_ = app.gui.SetKeybinding("", customBackTab, altMode, func(g *gocui.Gui, v *gocui.View) error {
 			return app.nextViewManager(g, v, backViews)
 		})
 		customEnter, altModeEnter := getHotkey(config.Hotkeys.LoadJournal, "enter")
@@ -7817,6 +7939,7 @@ func (app *App) setupKeybindings() error {
 			if err := app.setupKeybindings(); err != nil {
 				log.Panicln("Error key bindings", err)
 			}
+			app.restoreMainFocus(g)
 			return nil
 		}); err != nil {
 			return err
@@ -8139,44 +8262,44 @@ func (app *App) setupKeybindings() error {
 
 	// Filtering mode (↑/↓)
 	// Переключение между режимами фильтрации через Up/Down для выбранного окна
-	if err := app.gui.SetKeybinding("filter", gocui.KeyArrowUp, gocui.ModNone, app.setFilterModeRight); err != nil {
+	if err := app.gui.SetKeybinding("filter", gocui.KeyArrowUp, gocui.ModNone, app.setFilterModeUp); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("filter", gocui.KeyArrowDown, gocui.ModNone, app.setFilterModeLeft); err != nil {
+	if err := app.gui.SetKeybinding("filter", gocui.KeyArrowDown, gocui.ModNone, app.setFilterModeDown); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyArrowUp, gocui.ModNone, app.setFilterModeRight); err != nil {
+	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyArrowUp, gocui.ModNone, app.setFilterModeUp); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyArrowDown, gocui.ModNone, app.setFilterModeLeft); err != nil {
+	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyArrowDown, gocui.ModNone, app.setFilterModeDown); err != nil {
 		return err
 	}
 	// PgUp/PgDown
-	if err := app.gui.SetKeybinding("filter", gocui.KeyPgup, gocui.ModNone, app.setFilterModeRight); err != nil {
+	if err := app.gui.SetKeybinding("filter", gocui.KeyPgup, gocui.ModNone, app.setFilterModeUp); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("filter", gocui.KeyPgdn, gocui.ModNone, app.setFilterModeLeft); err != nil {
+	if err := app.gui.SetKeybinding("filter", gocui.KeyPgdn, gocui.ModNone, app.setFilterModeDown); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyPgup, gocui.ModNone, app.setFilterModeRight); err != nil {
+	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyPgup, gocui.ModNone, app.setFilterModeUp); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyPgdn, gocui.ModNone, app.setFilterModeLeft); err != nil {
+	if err := app.gui.SetKeybinding("sinceFilter", gocui.KeyPgdn, gocui.ModNone, app.setFilterModeDown); err != nil {
 		return err
 	}
 	// Custom up and down for switch filter mode from config (ctrl+k b ctrl+j)
 	customUpFilterMode, altModeUp := getHotkey(config.Hotkeys.SwitchFilterMode, "ctrl+k")
 	customDownFilterMode, altModeDown := getHotkey(config.Hotkeys.BackSwitchFilterMode, "ctrl+j")
-	if err := app.gui.SetKeybinding("filter", customUpFilterMode, altModeUp, app.setFilterModeRight); err != nil {
+	if err := app.gui.SetKeybinding("filter", customUpFilterMode, altModeUp, app.setFilterModeUp); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("filter", customDownFilterMode, altModeDown, app.setFilterModeLeft); err != nil {
+	if err := app.gui.SetKeybinding("filter", customDownFilterMode, altModeDown, app.setFilterModeDown); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("sinceFilter", customUpFilterMode, altModeUp, app.setFilterModeRight); err != nil {
+	if err := app.gui.SetKeybinding("sinceFilter", customUpFilterMode, altModeUp, app.setFilterModeUp); err != nil {
 		return err
 	}
-	if err := app.gui.SetKeybinding("sinceFilter", customDownFilterMode, altModeDown, app.setFilterModeLeft); err != nil {
+	if err := app.gui.SetKeybinding("sinceFilter", customDownFilterMode, altModeDown, app.setFilterModeDown); err != nil {
 		return err
 	}
 
@@ -8514,7 +8637,7 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// update interval "{" and "}"
+	// Update interval "{" and "}"
 	// Увеличение фоновго интервала обновления журнала
 	customUpdateIntervalMore, altMode := getHotkey(config.Hotkeys.UpdateIntervalMore, "}")
 	if err := app.gui.SetKeybinding("", customUpdateIntervalMore, altMode, func(g *gocui.Gui, v *gocui.View) error {
@@ -8539,7 +8662,7 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// auto update (Ctrl+U)
+	// Auto update (Ctrl+U)
 	// Включение или отключение автоматического скроллинга
 	customAutoUpdate, altMode := getHotkey(config.Hotkeys.AutoUpdateJournal, "ctrl+u")
 	if err := app.gui.SetKeybinding("", customAutoUpdate, altMode, func(g *gocui.Gui, v *gocui.View) error {
@@ -8557,7 +8680,7 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// update journal (Ctrl+R)
+	// Update journal (Ctrl+R)
 	// Ручное обновление текущего вывода журнала
 	// Актуально в режиме выключенного автоматического обновления
 	customUpdateJournal, altMode := getHotkey(config.Hotkeys.UpdateJournal, "ctrl+r")
@@ -8568,7 +8691,7 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// update lists (Ctrl+Q)
+	// Update lists (Ctrl+Q)
 	// Обновить все текущие списки журналов вручную
 	customUpdateLists, altMode := getHotkey(config.Hotkeys.UpdateLists, "ctrl+q")
 	if err := app.gui.SetKeybinding("", customUpdateLists, altMode, func(g *gocui.Gui, v *gocui.View) error {
@@ -8584,20 +8707,14 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// switch color mode - default (custom built-in), tailspin/tspin, bat/batcat or disable (Ctrl+W)
-	customColor, altMode := getHotkey(config.Hotkeys.SwitchColorMode, "ctrl+w")
-	if err := app.gui.SetKeybinding("", customColor, altMode, func(g *gocui.Gui, v *gocui.View) error {
-		switch app.colorMode {
-		case "disable":
-			app.colorMode = "default"
-		case "default":
-			app.colorMode = "tailspin"
-		case "tailspin":
-			app.colorMode = "bat"
-		case "bat":
-			app.colorMode = "disable"
-		}
-		if len(app.currentLogLines) != 0 {
+	// Включение и отключение игнорирования регистра при фильтрации (Ctrl+I)
+	customIgnoreCase, altMode := getHotkey(config.Hotkeys.SwitchIgnoreCaseFilter, "ctrl+i")
+	if err := app.gui.SetKeybinding("", customIgnoreCase, altMode, func(g *gocui.Gui, v *gocui.View) error {
+		app.ignoreCaseFilter = !app.ignoreCaseFilter
+		app.logStateMutex.Lock()
+		hasLogLines := len(app.currentLogLines) != 0
+		app.logStateMutex.Unlock()
+		if hasLogLines {
 			app.updateLogsView(true)
 			app.applyFilter(false)
 			app.updateLogOutput(false)
@@ -8608,7 +8725,25 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// switch priority for journald (Ctrl+P)
+	// Включение и отключение покраски логов (Ctrl+W)
+	customColor, altMode := getHotkey(config.Hotkeys.SwitchColorMode, "ctrl+w")
+	if err := app.gui.SetKeybinding("", customColor, altMode, func(g *gocui.Gui, v *gocui.View) error {
+		app.colorModeDisable = !app.colorModeDisable
+		app.logStateMutex.Lock()
+		hasLogLines := len(app.currentLogLines) != 0
+		app.logStateMutex.Unlock()
+		if hasLogLines {
+			app.updateLogsView(true)
+			app.applyFilter(false)
+			app.updateLogOutput(false)
+		}
+		app.updateStatus()
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Switch priority for journald (Ctrl+P)
 	customPriority, altMode := getHotkey(config.Hotkeys.SwitchPriority, "ctrl+p")
 	if err := app.gui.SetKeybinding("", customPriority, altMode, func(g *gocui.Gui, v *gocui.View) error {
 		switch app.journalPriority {
@@ -8629,7 +8764,10 @@ func (app *App) setupKeybindings() error {
 		case "emerg":
 			app.journalPriority = "debug"
 		}
-		if len(app.currentLogLines) != 0 {
+		app.logStateMutex.Lock()
+		hasLogLines := len(app.currentLogLines) != 0
+		app.logStateMutex.Unlock()
+		if hasLogLines {
 			app.updateLogsView(true)
 			app.applyFilter(false)
 			app.updateLogOutput(false)
@@ -8640,13 +8778,25 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// docker log load mode from stream or file system (Ctrl+D)
+	// Switch system boot period hotkey for journald (Ctrl+B) #97
+	customBoot, altMode := getHotkey(config.Hotkeys.SwitchSystemBootPeriod, "ctrl+b")
+	if err := app.gui.SetKeybinding("", customBoot, altMode, func(g *gocui.Gui, v *gocui.View) error {
+		app.journalBootPeriod = nextJournalBoot(app.journalBootPeriod, app.journalBootInitial, app.journalBootInitialSet)
+		app.setStatusBootFilter()
+		app.updateStatus()
+		app.updateLogOutput(false)
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Docker log load mode from stream or file system (Ctrl+D)
 	// Переключение режима чтения журналов Docker из потоков или файловой системы
 	customDockerMode, altMode := getHotkey(config.Hotkeys.SwitchDockerMode, "ctrl+d")
 	if err := app.gui.SetKeybinding("", customDockerMode, altMode, func(g *gocui.Gui, v *gocui.View) error {
 		if app.dockerStreamLogs {
 			app.dockerStreamLogs = false
-			app.dockerStreamLogsStatus = "json-file"
+			app.dockerStreamLogsStatus = "json"
 		} else {
 			app.dockerStreamLogs = true
 			app.dockerStreamLogsStatus = app.dockerStreamMode
@@ -8657,7 +8807,7 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// docker stream (Ctrl+S)
+	// Docker stream mode (Ctrl+S)
 	// Переключение режима вывода потоков журналов (фильтрация по потоку)
 	customStreamMode, altMode := getHotkey(config.Hotkeys.SwitchStreamMode, "ctrl+s")
 	if err := app.gui.SetKeybinding("", customStreamMode, altMode, func(g *gocui.Gui, v *gocui.View) error {
@@ -8676,7 +8826,23 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// docker timestamp (Ctrl+T)
+	// Kubernetes pods mode (Ctrl+O)
+	// Переключение режима чтения логов подов между current и previous (#98)
+	customPreviousPods, altMode := getHotkey(config.Hotkeys.SwitchKubePreviousPods, "ctrl+o")
+	if err := app.gui.SetKeybinding("", customPreviousPods, altMode, func(g *gocui.Gui, v *gocui.View) error {
+		if app.kubernetesPreviousPods == "previous" {
+			app.kubernetesPreviousPods = "current"
+		} else {
+			app.kubernetesPreviousPods = "previous"
+		}
+		app.updateStatus()
+		app.updateLogOutput(false)
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Docker timestamp (Ctrl+T)
 	// Переключение режима вывода timestamp и названия потока
 	customTimestamp, altMode := getHotkey(config.Hotkeys.TimestampShow, "ctrl+t")
 	if err := app.gui.SetKeybinding("", customTimestamp, altMode, func(g *gocui.Gui, v *gocui.View) error {
@@ -8691,7 +8857,13 @@ func (app *App) setupKeybindings() error {
 		return err
 	}
 
-	// Exit (ctrl+c)
+	// Copy current view from log window to clipboard (Shfit+C)
+	customCopy, altMode := getHotkey(config.Hotkeys.CopyToClipboard, "C")
+	if err := app.gui.SetKeybinding("", customCopy, altMode, app.copyToClipboard); err != nil {
+		return err
+	}
+
+	// Exit (Ctrl+C)
 	// Очистка поля ввода для фильтрации списков или выход
 	customExit, altMode := getHotkey(config.Hotkeys.Exit, "ctrl+c")
 	if err := app.gui.SetKeybinding("filterList", customExit, altMode, func(g *gocui.Gui, v *gocui.View) error {
@@ -8769,28 +8941,28 @@ func (app *App) setupKeybindings() error {
 	}
 	// Очистка поля ввода для фильтрации по дате
 	if err := app.gui.SetKeybinding("sinceFilter", customExit, gocui.ModNone, func(g *gocui.Gui, v *gocui.View) error {
-		if v.Buffer() == "⎯" {
+		if v.FrameColor == app.errorColor {
 			return quit(g, v)
 		} else {
 			app.sinceDateFilterMode = false
 			v.FrameColor = app.errorColor
 			v.Clear()
-			fmt.Fprint(v, "⎯")
-			app.updateFilterStatus()
+			_, _ = fmt.Fprint(v, app.sinceFilterText)
+			app.updateStatusFilterByDate()
 			return nil
 		}
 	}); err != nil {
 		return err
 	}
 	if err := app.gui.SetKeybinding("untilFilter", customExit, gocui.ModNone, func(g *gocui.Gui, v *gocui.View) error {
-		if v.Buffer() == "⎯" {
+		if v.FrameColor == app.errorColor {
 			return quit(g, v)
 		} else {
 			app.untilDateFilterMode = false
 			v.FrameColor = app.errorColor
 			v.Clear()
-			fmt.Fprint(v, "⎯")
-			app.updateFilterStatus()
+			_, _ = fmt.Fprint(v, app.untilFilterText)
+			app.updateStatusFilterByDate()
 			return nil
 		}
 	}); err != nil {
@@ -8922,8 +9094,8 @@ func (app *App) setupKeybindings() error {
 func (app *App) showInterfaceHelp(g *gocui.Gui) {
 	// Получаем размеры терминала
 	maxX, maxY := g.Size()
-	// Размеры окна help
-	width, height := 108, 43
+	// Размеры окна help (ширина, высота)
+	width, height := 108, 48
 	// Вычисляем координаты для центрального расположения
 	x0 := (maxX - width) / 2
 	y0 := (maxY - height) / 2
@@ -8939,42 +9111,47 @@ func (app *App) showInterfaceHelp(g *gocui.Gui) {
 	helpView.FrameColor = app.selectedFrameColor
 	helpView.TitleColor = app.selectedTitleColor
 	helpView.Clear()
-	fmt.Fprintln(helpView, "\n                   \033[32m_                              \033[36m_                                    _ ")
-	fmt.Fprintln(helpView, "                  \033[32m| |                            \033[36m| |                                  | |")
-	fmt.Fprintln(helpView, "                  \033[32m| |      __ _  ____ _   _      \033[36m| |  ___   _   _  _ __  _ __    __ _ | |")
-	fmt.Fprintln(helpView, "                  \033[32m| |     / _` ||_  /| | | | \033[36m_   | | / _ \\ | | | || '__|| '_ \\  / _` || |")
-	fmt.Fprintln(helpView, "                  \033[32m| |____| (_| | / / | |_| |\033[36m| |__| || (_) || |_| || |   | | | || (_| || |")
-	fmt.Fprintln(helpView, "                  \033[32m|______|\\__,_|/___| \\__, | \033[36m\\____/  \\___/  \\__,_||_|   |_| |_| \\__,_||_|")
-	fmt.Fprintln(helpView, "                  \033[32m					 __/ |                                             ")
-	fmt.Fprintln(helpView, "                  \033[32m                    |___/\033[0m")
-	fmt.Fprintln(helpView, "\n    Version: "+app.wordColor(appVersion))
-	fmt.Fprintln(helpView, "\n    Hotkeys description (default values):")
-	fmt.Fprintln(helpView, "\n      \033[32mF2\033[0m - interface for ssh manager and contexts switching.")
-	fmt.Fprintln(helpView, "      \033[32mTab\033[0m - switch to next window.")
-	fmt.Fprintln(helpView, "      \033[32mShift\033[0m+\033[32mTab\033[0m - return to previous window.")
-	fmt.Fprintln(helpView, "      \033[32mUp\033[0m/\033[32mPgUp\033[0m/\033[32mk\033[0m and \033[32mDown\033[0m/\033[32mPgDown\033[0m/\033[32mj\033[0m - move up and down through all journal lists and log output,")
-	fmt.Fprintln(helpView, "      as well as changing the filtering mode in the filter window.")
-	fmt.Fprintln(helpView, "      \033[32mShift\033[0m/\033[32mAlt\033[0m+\033[32mUp\033[0m/\033[32mDown\033[0m - quickly move up and down through all journal lists and log output")
-	fmt.Fprintln(helpView, "      every 10 or 100 lines (500 for log output).")
-	fmt.Fprintln(helpView, "      \033[32mShift\033[0m/\033[32mCtrl\033[0m+\033[32mk\033[0m/\033[32mj\033[0m - quickly move up and down (like Vim and alternative for macOS from config).")
-	fmt.Fprintln(helpView, "      \033[32mLeft\033[0m/\033[32mh\033[0m and \033[32mRight\033[0m/\033[32ml\033[0m - switch between journal lists in the selected window and change the date")
-	fmt.Fprintln(helpView, "      in the filter window.")
-	fmt.Fprintln(helpView, "      \033[32mDel\033[0m/\033[32mBackspace\033[0m - disable filtering by date.")
-	fmt.Fprintln(helpView, "      \033[32mEnter\033[0m - load a log from the list window or return to the previous window from the filter window.")
-	fmt.Fprintln(helpView, "      \033[32m/\033[0m - go to the filter window from the current list window or logs window.")
-	fmt.Fprintln(helpView, "      \033[32mEnd\033[0m/\033[32mCtrl\033[0m+\033[32mE\033[0m - go to the end of the log.")
-	fmt.Fprintln(helpView, "      \033[32mHome\033[0m/\033[32mCtrl\033[0m+\033[32mA\033[0m - go to the top of the log.")
-	fmt.Fprintln(helpView, "      \033[32m[\033[0m/\033[32m]\033[0m - change the number of log lines to output (range: 200-200000, default: 10K).")
-	fmt.Fprintln(helpView, "      \033[32m{\033[0m/\033[32m}\033[0m - change the update interval of the log output (range: 2-10, default: 5).")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mU\033[0m - disable streaming of new events (log is loaded once without update).")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mR\033[0m - update the current log output manually (relevant in disable streaming mode).")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mQ\033[0m - update all log lists.")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mW\033[0m - switch color mode between default, tailspin, bat or disable.")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mD\033[0m - change read mode for docker logs (stream only or json from file system).")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mS\033[0m - change stream display mode for docker logs (all, stdout or stderr only).")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mT\033[0m - enable or disable built-in timestamp for Docker and Kubernetes logs.")
-	fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mC\033[0m - clear input text in the filter window or exit.")
-	fmt.Fprintln(helpView, "\n    Source code: "+app.wordColor("https://github.com/Lifailon/lazyjournal"))
+	_, _ = fmt.Fprintln(helpView, "\n                   \033[32m_                              \033[36m_                                    _ ")
+	_, _ = fmt.Fprintln(helpView, "                  \033[32m| |                            \033[36m| |                                  | |")
+	_, _ = fmt.Fprintln(helpView, "                  \033[32m| |      __ _  ____ _   _      \033[36m| |  ___   _   _  _ __  _ __    __ _ | |")
+	_, _ = fmt.Fprintln(helpView, "                  \033[32m| |     / _` ||_  /| | | | \033[36m_   | | / _ \\ | | | || '__|| '_ \\  / _` || |")
+	_, _ = fmt.Fprintln(helpView, "                  \033[32m| |____| (_| | / / | |_| |\033[36m| |__| || (_) || |_| || |   | | | || (_| || |")
+	_, _ = fmt.Fprintln(helpView, "                  \033[32m|______|\\__,_|/___| \\__, | \033[36m\\____/  \\___/  \\__,_||_|   |_| |_| \\__,_||_|")
+	_, _ = fmt.Fprintln(helpView, "                  \033[32m					 __/ |                                             ")
+	_, _ = fmt.Fprintln(helpView, "                  \033[32m                    |___/\033[0m")
+	_, _ = fmt.Fprintln(helpView, "\n    Version: "+app.wordColor(appVersion))
+	_, _ = fmt.Fprintln(helpView, "\n    Hotkeys description (default values):")
+	_, _ = fmt.Fprintln(helpView, "\n      \033[32mF2\033[0m - interface for ssh manager and contexts switching.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mTab\033[0m - switch to next window.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mShift\033[0m+\033[32mTab\033[0m - return to previous window.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mUp\033[0m/\033[32mPgUp\033[0m/\033[32mk\033[0m and \033[32mDown\033[0m/\033[32mPgDown\033[0m/\033[32mj\033[0m - move up and down through all journal lists and log output,")
+	_, _ = fmt.Fprintln(helpView, "      as well as changing the filtering mode in the filter window.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mShift\033[0m/\033[32mAlt\033[0m+\033[32mUp\033[0m/\033[32mDown\033[0m - quickly move up and down through all journal lists and log output")
+	_, _ = fmt.Fprintln(helpView, "      every 10 or 100 lines (500 for log output).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mShift\033[0m/\033[32mCtrl\033[0m+\033[32mk\033[0m/\033[32mj\033[0m - quickly move up and down (like Vim and alternative for macOS from config).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mLeft\033[0m/\033[32mh\033[0m and \033[32mRight\033[0m/\033[32ml\033[0m - switch between journal lists in the selected window and change the date")
+	_, _ = fmt.Fprintln(helpView, "      in the filter window.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mDel\033[0m/\033[32mBackspace\033[0m - disable filtering by date.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mEnter\033[0m - load a log from the list window or return to the previous window from the filter window.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32m/\033[0m - go to the filter window from the current list window or logs window.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mEnd\033[0m/\033[32mCtrl\033[0m+\033[32mE\033[0m - go to the end of the log.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mHome\033[0m/\033[32mCtrl\033[0m+\033[32mA\033[0m - go to the top of the log.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32m[\033[0m/\033[32m]\033[0m - change the number of log lines to output (range: 200-200000, default: 10K).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32m{\033[0m/\033[32m}\033[0m - change the update interval of the log output (range: 2-10, default: 5).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mU\033[0m - disable streaming of new events (log is loaded once without update).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mR\033[0m - update the current log output manually (relevant in disable streaming mode).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mQ\033[0m - update all log lists.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mI\033[0m - enable or disable ignore case when filtering.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mW\033[0m - enable or disable log highlighting.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mP\033[0m - change the priority for journald log filtering (debug, info, notice, warning, err, etc.).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mB\033[0m - change the system boot period for journald log filtering (all, current or previous).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mD\033[0m - change the Docker log reading mode (sources: stream or json file).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mS\033[0m - change the Docker log stream display mode (all, stdout or stderr only).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mT\033[0m - enable or disable built-in timestamp for Docker and Kubernetes logs.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mO\033[0m - change the Kubernetes pods log mode (current or previous).")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mShift\033[0m+\033[32mC\033[0m - copy the visible text from the log window to the clipboard.")
+	_, _ = fmt.Fprintln(helpView, "      \033[32mCtrl\033[0m+\033[32mC\033[0m - clear input text in the filter window or exit.")
+	_, _ = fmt.Fprintln(helpView, "\n    Source code: "+app.wordColor("https://github.com/Lifailon/lazyjournal"))
 }
 
 func (app *App) closeHelp(g *gocui.Gui) {
@@ -9006,7 +9183,7 @@ func (app *App) showInterfaceInfo(g *gocui.Gui, errInfo bool, text string) {
 	}
 	helpView.Wrap = true
 	helpView.Clear()
-	fmt.Fprintln(helpView, text)
+	_, _ = fmt.Fprintln(helpView, text)
 }
 
 // Закрытие интерфейс ошибки
@@ -9028,7 +9205,7 @@ func (app *App) showInterfaceManager(g *gocui.Gui) {
 	if err != nil && !errors.Is(err, gocui.ErrUnknownView) {
 		return
 	}
-	managerView.FrameColor = app.selectedFrameColor
+	managerView.FrameColor = gocui.ColorDefault
 	managerView.TitleColor = app.selectedTitleColor
 	managerView.Clear()
 
@@ -9051,7 +9228,7 @@ func (app *App) showInterfaceManager(g *gocui.Gui) {
 		sshHosts := []string{"localhost"}
 		sshHosts = append(sshHosts, config.Ssh.Hosts...)
 		for _, sshHost := range sshHosts {
-			fmt.Fprintln(v, sshHost)
+			_, _ = fmt.Fprintln(v, sshHost)
 		}
 	}
 
@@ -9070,7 +9247,7 @@ func (app *App) showInterfaceManager(g *gocui.Gui) {
 		v.Clear()
 		contexts := app.getDockerContext()
 		for _, ctx := range contexts {
-			fmt.Fprintln(v, ctx)
+			_, _ = fmt.Fprintln(v, ctx)
 		}
 	}
 
@@ -9089,7 +9266,7 @@ func (app *App) showInterfaceManager(g *gocui.Gui) {
 		v.Clear()
 		contexts := app.getKubernetesContext()
 		for _, ctx := range contexts {
-			fmt.Fprintln(v, ctx)
+			_, _ = fmt.Fprintln(v, ctx)
 		}
 	}
 
@@ -9107,7 +9284,7 @@ func (app *App) showInterfaceManager(g *gocui.Gui) {
 		v.SelBgColor = app.selectedBackgroundColor
 		namespaces := app.getKubernetesNamespace()
 		for _, ns := range namespaces {
-			fmt.Fprintln(v, ns)
+			_, _ = fmt.Fprintln(v, ns)
 		}
 	}
 }
@@ -9127,6 +9304,24 @@ func (app *App) closeManager(g *gocui.Gui) {
 		return
 	}
 	if err := g.DeleteView("kubernetesNamespaceManager"); err != nil {
+		return
+	}
+}
+
+// Возвращает фокус на основное окно после закрытия менеджера ssh/контектов (Esc)
+func (app *App) restoreMainFocus(g *gocui.Gui) {
+	candidates := []string{app.globalCurrentView, "logs", "docker", "varLogs", "services", "filterList"}
+	for _, name := range candidates {
+		if name == "" {
+			continue
+		}
+		restoredView, err := g.SetCurrentView(name)
+		if err != nil {
+			continue
+		}
+		restoredView.FrameColor = app.selectedFrameColor
+		restoredView.TitleColor = app.selectedTitleColor
+		app.globalCurrentView = name
 		return
 	}
 }
@@ -9241,6 +9436,14 @@ func (app *App) getSelectedLine(g *gocui.Gui, v *gocui.View) error {
 		// Обновляем все списки в менеджере (что бы загрузить удаленный список контекстов Docker и Kubernetes)
 		app.closeManager(g)
 		app.showInterfaceManager(g)
+		// closeManager удаляет сфокусированное окно. Без нового фокуса стрелки
+		// продолжают попадать в старый sshManager, которого уже нет на экране.
+		sshView, err := g.SetCurrentView("sshManager")
+		if err != nil {
+			return err
+		}
+		sshView.FrameColor = app.selectedFrameColor
+		sshView.TitleColor = app.selectedTitleColor
 		// Сбрасываем контексты
 		app.dockerContext = "default"
 		app.kubernetesContext = "default"
@@ -9296,20 +9499,9 @@ func (app *App) nextViewManager(g *gocui.Gui, v *gocui.View, views []string) err
 
 // Функция для получения списка контекстов Docker
 func (app *App) getDockerContext() []string {
-	var cmd *exec.Cmd
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if app.sshMode {
-		cmd = exec.CommandContext(
-			ctx,
-			"ssh", append(app.sshOptions,
-				"docker", "context", "ls", "-q",
-			)...)
-	} else {
-		cmd = exec.Command(
-			"docker", "context", "ls", "-q",
-		)
-	}
+	cmd := app.sshExec(ctx, "docker", "context", "ls", "-q")
 	if app.logging {
 		slog.Info(cmd.String(), "action", "Loading the docker context list")
 	}
@@ -9323,20 +9515,9 @@ func (app *App) getDockerContext() []string {
 
 // Функция для получения списка контекстов Kubernetes
 func (app *App) getKubernetesContext() []string {
-	var cmd *exec.Cmd
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if app.sshMode {
-		cmd = exec.CommandContext(
-			ctx,
-			"ssh", append(app.sshOptions,
-				"kubectl", "config", "get-contexts", "-o", "name",
-			)...)
-	} else {
-		cmd = exec.Command(
-			"kubectl", "config", "get-contexts", "-o", "name",
-		)
-	}
+	cmd := app.sshExec(ctx, "kubectl", "config", "get-contexts", "-o", "name")
 	if app.logging {
 		slog.Info(cmd.String(), "action", "Loading the kubernetes context list")
 	}
@@ -9350,20 +9531,9 @@ func (app *App) getKubernetesContext() []string {
 
 // Функция для получения списка контекстов Kubernetes
 func (app *App) getKubernetesNamespace() []string {
-	var cmd *exec.Cmd
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if app.sshMode {
-		cmd = exec.CommandContext(
-			ctx,
-			"ssh", append(app.sshOptions,
-				"kubectl", "get", "namespace", "-o", "name",
-			)...)
-	} else {
-		cmd = exec.Command(
-			"kubectl", "get", "namespace", "-o", "name",
-		)
-	}
+	cmd := app.sshExec(ctx, "kubectl", "get", "namespace", "-o", "name")
 	if app.logging {
 		slog.Info(cmd.String(), "action", "Loading the kubernetes namespace list")
 	}
@@ -9448,18 +9618,20 @@ func (app *App) setCountLogViewDown(g *gocui.Gui, v *gocui.View) error {
 }
 
 // Функция для переключения режима фильтрации (вверх)
-func (app *App) setFilterModeRight(g *gocui.Gui, v *gocui.View) error {
+func (app *App) setFilterModeUp(g *gocui.Gui, v *gocui.View) error {
 	selectedFilter, err := g.View("filter")
 	if err != nil {
 		log.Panicln(err)
 	}
 	switch selectedFilter.Title {
-	case "Filter (Default)":
+	case "Filter (Exact)":
 		selectedFilter.Title = "Filter (Fuzzy)"
 		app.selectFilterMode = "fuzzy"
+		selectedFilter.TitleColor = mapColorFromConfig["blue"]
 	case "Filter (Fuzzy)":
 		selectedFilter.Title = "Filter (Regex)"
 		app.selectFilterMode = "regex"
+		selectedFilter.TitleColor = mapColorFromConfig["yellow"]
 	case "Filter (Regex)":
 		// Фиксируем название
 		selectedFilter.Title = "Filter (Timestamp)"
@@ -9475,14 +9647,14 @@ func (app *App) setFilterModeRight(g *gocui.Gui, v *gocui.View) error {
 			// Обработка времени и даты
 			v.Editor = app.timestampFilterEditor("sinceFilter")
 			// Изменить цвет окна
-			v.FrameColor = app.selectedFrameColor
+			v.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, true)
 			v.TitleColor = app.selectedTitleColor
 			// Выбираем новое окно
 			if _, err := g.SetCurrentView("sinceFilter"); err != nil {
 				return nil
 			}
 			// Возобновляет текст из переменной
-			fmt.Fprint(v, app.sinceFilterText)
+			_, _ = fmt.Fprint(v, app.sinceFilterText)
 			// Корректируем позицию курсора
 			if err = v.SetCursor(len(app.sinceFilterText), 0); err != nil {
 				return nil
@@ -9493,7 +9665,8 @@ func (app *App) setFilterModeRight(g *gocui.Gui, v *gocui.View) error {
 			v2.Editable = true
 			v2.Wrap = true
 			v2.Editor = app.timestampFilterEditor("untilFilter")
-			fmt.Fprint(v2, app.untilFilterText)
+			v2.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, false)
+			_, _ = fmt.Fprint(v2, app.untilFilterText)
 			if err = v2.SetCursor(len(app.untilFilterText), 0); err != nil {
 				return nil
 			}
@@ -9512,8 +9685,13 @@ func (app *App) setFilterModeRight(g *gocui.Gui, v *gocui.View) error {
 		}
 		v.FrameColor = app.selectedFrameColor
 		v.TitleColor = app.selectedTitleColor
-		selectedFilter.Title = "Filter (Default)"
-		app.selectFilterMode = "default"
+		selectedFilter.Title = "Filter (Exact)"
+		app.selectFilterMode = "exact"
+		selectedFilter.TitleColor = mapColorFromConfig["default"]
+	}
+	// Сбрасываем красный цвет в случае ошибки регулярного выражения при смене режима фильтрации (#95)
+	if app.selectFilterMode != "regex" {
+		selectedFilter.FrameColor = app.selectedFrameColor
 	}
 	if app.selectFilterMode == "timestamp" {
 	} else {
@@ -9523,13 +9701,13 @@ func (app *App) setFilterModeRight(g *gocui.Gui, v *gocui.View) error {
 }
 
 // Функция для переключения режима фильтрации (вниз)
-func (app *App) setFilterModeLeft(g *gocui.Gui, v *gocui.View) error {
+func (app *App) setFilterModeDown(g *gocui.Gui, v *gocui.View) error {
 	selectedFilter, err := g.View("filter")
 	if err != nil {
 		log.Panicln(err)
 	}
 	switch selectedFilter.Title {
-	case "Filter (Default)":
+	case "Filter (Exact)":
 		selectedFilter.Title = "Filter (Timestamp)"
 		app.selectFilterMode = "timestamp"
 		maxX, _ := g.Size()
@@ -9540,12 +9718,12 @@ func (app *App) setFilterModeLeft(g *gocui.Gui, v *gocui.View) error {
 			v.Editable = true
 			v.Wrap = true
 			v.Editor = app.timestampFilterEditor("sinceFilter")
-			v.FrameColor = app.selectedFrameColor
+			v.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, true)
 			v.TitleColor = app.selectedTitleColor
 			if _, err := g.SetCurrentView("sinceFilter"); err != nil {
 				return nil
 			}
-			fmt.Fprint(v, app.sinceFilterText)
+			_, _ = fmt.Fprint(v, app.sinceFilterText)
 			if err = v.SetCursor(len(app.sinceFilterText), 0); err != nil {
 				return nil
 			}
@@ -9555,7 +9733,8 @@ func (app *App) setFilterModeLeft(g *gocui.Gui, v *gocui.View) error {
 			v2.Editable = true
 			v2.Wrap = true
 			v2.Editor = app.timestampFilterEditor("untilFilter")
-			fmt.Fprint(v2, app.untilFilterText)
+			v2.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, false)
+			_, _ = fmt.Fprint(v2, app.untilFilterText)
 			if err = v2.SetCursor(len(app.untilFilterText), 0); err != nil {
 				return nil
 			}
@@ -9574,12 +9753,23 @@ func (app *App) setFilterModeLeft(g *gocui.Gui, v *gocui.View) error {
 		v.TitleColor = app.selectedTitleColor
 		selectedFilter.Title = "Filter (Regex)"
 		app.selectFilterMode = "regex"
+		selectedFilter.TitleColor = mapColorFromConfig["yellow"]
 	case "Filter (Regex)":
 		selectedFilter.Title = "Filter (Fuzzy)"
 		app.selectFilterMode = "fuzzy"
+		selectedFilter.TitleColor = mapColorFromConfig["blue"]
 	case "Filter (Fuzzy)":
-		selectedFilter.Title = "Filter (Default)"
-		app.selectFilterMode = "default"
+		selectedFilter.Title = "Filter (Exact)"
+		app.selectFilterMode = "exact"
+		selectedFilter.TitleColor = mapColorFromConfig["default"]
+	}
+	// Сбрасываем красный цвет ошибки регулярного выражения при смене режима
+	if app.selectFilterMode != "regex" {
+		selectedFilter.FrameColor = app.selectedFrameColor
+	}
+	if app.selectFilterMode == "timestamp" {
+	} else {
+		app.applyFilter(false)
 	}
 	return nil
 }
@@ -9663,7 +9853,7 @@ func (app *App) setLogFilesListRight(g *gocui.Gui, v *gocui.View) error {
 	// Добавляем сообщение о загрузке журнала
 	g.Update(func(g *gocui.Gui) error {
 		selectedVarLog.Clear()
-		fmt.Fprintln(selectedVarLog, "Searching log files...")
+		_, _ = fmt.Fprintln(selectedVarLog, "Searching log files...")
 		selectedVarLog.Highlight = false
 		return nil
 	})
@@ -9682,22 +9872,14 @@ func (app *App) setLogFilesListRight(g *gocui.Gui, v *gocui.View) error {
 		go func() {
 			switch app.selectPath {
 			case "ProgramFiles":
-				app.selectPath = "ProgramFiles86"
-				selectedVarLog.Title = " < Program Files x86 (0) > "
-				app.loadWinFiles(app.selectPath)
-			case "ProgramFiles86":
 				app.selectPath = "ProgramData"
-				selectedVarLog.Title = " < ProgramData (0) > "
+				selectedVarLog.Title = " < Program Data (0) > "
 				app.loadWinFiles(app.selectPath)
 			case "ProgramData":
-				app.selectPath = "AppDataLocal"
-				selectedVarLog.Title = " < AppData Local (0) > "
+				app.selectPath = "WindowsLogs"
+				selectedVarLog.Title = " < Windows Logs (0) > "
 				app.loadWinFiles(app.selectPath)
-			case "AppDataLocal":
-				app.selectPath = "AppDataRoaming"
-				selectedVarLog.Title = " < AppData Roaming (0) > "
-				app.loadWinFiles(app.selectPath)
-			case "AppDataRoaming":
+			case "WindowsLogs":
 				app.selectPath = "WinCustomPath"
 				selectedVarLog.Title = " < Custom Path (0) > "
 				app.loadWinFiles(app.selectPath)
@@ -9709,7 +9891,7 @@ func (app *App) setLogFilesListRight(g *gocui.Gui, v *gocui.View) error {
 			// Включаем переключение списков
 			app.keybindingsEnabled = true
 			if err := app.setupKeybindings(); err != nil {
-				log.Panicln("Error key bindings", err)
+				log.Panicln(err)
 			}
 		}()
 	} else {
@@ -9720,10 +9902,6 @@ func (app *App) setLogFilesListRight(g *gocui.Gui, v *gocui.View) error {
 				selectedVarLog.Title = " < Custom path - " + app.customPath + " (0) > "
 				app.loadFiles(app.selectPath)
 			case "customPath":
-				app.selectPath = "home"
-				selectedVarLog.Title = " < Users home logs (0) > "
-				app.loadFiles(app.selectPath)
-			case "home":
 				app.selectPath = "descriptor"
 				selectedVarLog.Title = " < Process descriptor logs (0) > "
 				app.loadFiles(app.selectPath)
@@ -9749,7 +9927,7 @@ func (app *App) setLogFilesListLeft(g *gocui.Gui, v *gocui.View) error {
 	}
 	g.Update(func(g *gocui.Gui) error {
 		selectedVarLog.Clear()
-		fmt.Fprintln(selectedVarLog, "Searching log files...")
+		_, _ = fmt.Fprintln(selectedVarLog, "Searching log files...")
 		selectedVarLog.Highlight = false
 		return nil
 	})
@@ -9769,22 +9947,14 @@ func (app *App) setLogFilesListLeft(g *gocui.Gui, v *gocui.View) error {
 				selectedVarLog.Title = " < Custom Path (0) > "
 				app.loadWinFiles(app.selectPath)
 			case "WinCustomPath":
-				app.selectPath = "AppDataRoaming"
-				selectedVarLog.Title = " < AppData Roaming (0) > "
+				app.selectPath = "WindowsLogs"
+				selectedVarLog.Title = " < Windows Logs (0) > "
 				app.loadWinFiles(app.selectPath)
-			case "AppDataRoaming":
-				app.selectPath = "AppDataLocal"
-				selectedVarLog.Title = " < AppData Local (0) > "
-				app.loadWinFiles(app.selectPath)
-			case "AppDataLocal":
+			case "WindowsLogs":
 				app.selectPath = "ProgramData"
-				selectedVarLog.Title = " < ProgramData (0) > "
+				selectedVarLog.Title = " < Program Data (0) > "
 				app.loadWinFiles(app.selectPath)
 			case "ProgramData":
-				app.selectPath = "ProgramFiles86"
-				selectedVarLog.Title = " < Program Files x86 (0) > "
-				app.loadWinFiles(app.selectPath)
-			case "ProgramFiles86":
 				app.selectPath = "ProgramFiles"
 				selectedVarLog.Title = " < Program Files (0) > "
 				app.loadWinFiles(app.selectPath)
@@ -9802,10 +9972,6 @@ func (app *App) setLogFilesListLeft(g *gocui.Gui, v *gocui.View) error {
 				selectedVarLog.Title = " < Process descriptor logs (0) > "
 				app.loadFiles(app.selectPath)
 			case "descriptor":
-				app.selectPath = "home"
-				selectedVarLog.Title = " < Users home logs (0) > "
-				app.loadFiles(app.selectPath)
-			case "home":
 				app.selectPath = "customPath"
 				selectedVarLog.Title = " < Custom path - " + app.customPath + " (0) > "
 				app.loadFiles(app.selectPath)
@@ -9965,7 +10131,6 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -9980,7 +10145,6 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -9995,7 +10159,6 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.selectedFrameColor
 			selectedDocker.TitleColor = app.selectedTitleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -10010,8 +10173,10 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 				selectedVarLog.TitleColor = app.titleColor
 				selectedDocker.FrameColor = app.dockerFrameColor
 				selectedDocker.TitleColor = app.titleColor
-				sinceFilter.FrameColor = app.selectedFrameColor
+				sinceFilter.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, true)
 				sinceFilter.TitleColor = app.selectedTitleColor
+				untilFilter.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, false)
+				untilFilter.TitleColor = app.titleColor
 				selectedLogs.FrameColor = app.frameColor
 				selectedLogs.TitleColor = app.titleColor
 				selectedScrollLogs.FrameColor = app.frameColor
@@ -10026,7 +10191,6 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 				selectedDocker.FrameColor = app.dockerFrameColor
 				selectedDocker.TitleColor = app.titleColor
 				selectedFilter.FrameColor = app.selectedFrameColor
-				selectedFilter.TitleColor = app.selectedTitleColor
 				selectedLogs.FrameColor = app.frameColor
 				selectedLogs.TitleColor = app.titleColor
 				selectedScrollLogs.FrameColor = app.frameColor
@@ -10041,16 +10205,18 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 			selectedVarLog.TitleColor = app.titleColor
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
-			sinceFilter.FrameColor = app.frameColor
+			sinceFilter.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, false)
 			sinceFilter.TitleColor = app.titleColor
-			untilFilter.FrameColor = app.selectedFrameColor
+			untilFilter.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, true)
 			untilFilter.TitleColor = app.selectedTitleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
 		case "filter", "untilFilter":
 			if app.timestampFilterView {
-				untilFilter.FrameColor = app.frameColor
+				sinceFilter.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, false)
+				sinceFilter.TitleColor = app.titleColor
+				untilFilter.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, false)
 				untilFilter.TitleColor = app.titleColor
 			}
 			nextView = "logs"
@@ -10063,7 +10229,6 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.selectedFrameColor
 			selectedLogs.TitleColor = app.selectedTitleColor
 			selectedScrollLogs.FrameColor = app.selectedFrameColor
@@ -10078,7 +10243,6 @@ func (app *App) nextView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -10174,7 +10338,6 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.selectedFrameColor
 			selectedLogs.TitleColor = app.selectedTitleColor
 			selectedScrollLogs.FrameColor = app.selectedFrameColor
@@ -10189,7 +10352,6 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -10204,7 +10366,9 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 				selectedVarLog.TitleColor = app.titleColor
 				selectedDocker.FrameColor = app.dockerFrameColor
 				selectedDocker.TitleColor = app.titleColor
-				untilFilter.FrameColor = app.selectedFrameColor
+				sinceFilter.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, false)
+				sinceFilter.TitleColor = app.titleColor
+				untilFilter.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, true)
 				untilFilter.TitleColor = app.selectedTitleColor
 				selectedLogs.FrameColor = app.frameColor
 				selectedLogs.TitleColor = app.titleColor
@@ -10220,7 +10384,6 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 				selectedDocker.FrameColor = app.dockerFrameColor
 				selectedDocker.TitleColor = app.titleColor
 				selectedFilter.FrameColor = app.selectedFrameColor
-				selectedFilter.TitleColor = app.selectedTitleColor
 				selectedLogs.FrameColor = app.frameColor
 				selectedLogs.TitleColor = app.titleColor
 				selectedScrollLogs.FrameColor = app.frameColor
@@ -10235,17 +10398,19 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 			selectedVarLog.TitleColor = app.titleColor
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
-			sinceFilter.FrameColor = app.selectedFrameColor
+			sinceFilter.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, true)
 			sinceFilter.TitleColor = app.selectedTitleColor
-			untilFilter.FrameColor = app.frameColor
+			untilFilter.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, false)
 			untilFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
 		case "filter", "sinceFilter":
 			if app.timestampFilterView {
-				sinceFilter.FrameColor = app.frameColor
+				sinceFilter.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, false)
 				sinceFilter.TitleColor = app.titleColor
+				untilFilter.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, false)
+				untilFilter.TitleColor = app.titleColor
 			}
 			nextView = "docker"
 			selectedFilterList.FrameColor = app.frameColor
@@ -10257,7 +10422,6 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.selectedFrameColor
 			selectedDocker.TitleColor = app.selectedTitleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -10272,7 +10436,6 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -10287,7 +10450,6 @@ func (app *App) backView(g *gocui.Gui, v *gocui.View) error {
 			selectedDocker.FrameColor = app.dockerFrameColor
 			selectedDocker.TitleColor = app.titleColor
 			selectedFilter.FrameColor = app.frameColor
-			selectedFilter.TitleColor = app.titleColor
 			selectedLogs.FrameColor = app.frameColor
 			selectedLogs.TitleColor = app.titleColor
 			selectedScrollLogs.FrameColor = app.frameColor
@@ -10314,7 +10476,14 @@ func (app *App) setSelectView(g *gocui.Gui, viewName string) error {
 	}
 	for _, name := range views {
 		if v, err := g.View(name); err == nil {
-			v.FrameColor = app.frameColor
+			switch name {
+			case "sinceFilter":
+				v.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, false)
+			case "untilFilter":
+				v.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, false)
+			default:
+				v.FrameColor = app.frameColor
+			}
 			// Исключение для tail
 			if name != "logs" {
 				v.TitleColor = app.titleColor
@@ -10323,7 +10492,14 @@ func (app *App) setSelectView(g *gocui.Gui, viewName string) error {
 	}
 	// Устанавливаем цвет для активного окна
 	if v, err := g.View(viewName); err == nil {
-		v.FrameColor = app.selectedFrameColor
+		switch viewName {
+		case "sinceFilter":
+			v.FrameColor = app.dateFilterFrameColor(app.sinceDateFilterMode, true)
+		case "untilFilter":
+			v.FrameColor = app.dateFilterFrameColor(app.untilDateFilterMode, true)
+		default:
+			v.FrameColor = app.selectedFrameColor
+		}
 		if viewName != "logs" {
 			v.TitleColor = app.selectedTitleColor
 		}
@@ -10332,6 +10508,91 @@ func (app *App) setSelectView(g *gocui.Gui, viewName string) error {
 	_, err := g.SetCurrentView(viewName)
 	return err
 }
+
+// ---------------------------------------- Clipboard ----------------------------------------
+
+// Функция для копирования текста в буфер обмена с помощью ANSI-последовательности (#64)
+// \x1b]...\x07   - вызов OSC (Operating System Command), которую терминал перехватывает, вместо вывода на экран
+// 52             - номер команды, отвечающий за копирование в буфер обмена
+// c              - куда копированить (системный буфер обмена)
+// Текст кодируется в формат Base64, для безопасной передачи любых символы (переносы строк, UTF-8) через escape-последовательность
+func syscallClipboard(s string) {
+	if s == "" {
+		return
+	}
+	b64 := base64.StdEncoding.EncodeToString([]byte(s))
+	_, _ = fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\x07", b64)
+}
+
+// Функция для получения видимых строк в окне отображения логов после фильтрации и до покраски
+func (app *App) getVisibleLogs(g *gocui.Gui, v *gocui.View) string {
+	app.logStateMutex.Lock()
+	defer app.logStateMutex.Unlock()
+	if len(app.filteredLogLines) == 0 {
+		return ""
+	}
+	// Вычисляем видимое число строк, если значение еще не определено
+	height := app.logsViewHeight
+	if height <= 0 {
+		_, Y := g.Size()
+		height = Y - 7
+	}
+	if height <= 0 {
+		return ""
+	}
+	// Определяем срез строк (позицию начала и конец) в массиве буфера лога
+	start := app.logScrollPos
+	end := start + height
+	if start < 0 {
+		start = 0
+	}
+	if end > len(app.filteredLogLines) {
+		end = len(app.filteredLogLines)
+	}
+	if start >= end {
+		return ""
+	}
+	return strings.Join(app.filteredLogLines[start:end], "\n")
+}
+
+func (app *App) copyToClipboard(g *gocui.Gui, v *gocui.View) error {
+	copyVisibleText := app.getVisibleLogs(g, v)
+	clearCopyText := clearANSI(copyVisibleText)
+	syscallClipboard(clearCopyText)
+	return nil
+}
+
+// Функция для очистки ANSI-символов покраски (искомые слова после фильтрации)
+func clearANSI(text string) string {
+	var b strings.Builder
+	// Заранее выделяем память под размер исходной строки, избегая аллокаций
+	b.Grow(len(text))
+	// Включает режим пропуска байт внутри кода покраски
+	inSequence := false
+	// Побайтово сканируем весь текст и ищем начало и конец ANSI-последовательности
+	// for _, currentByte := range []byte(text) {
+	for i := range len(text) {
+		currentByte := text[i]
+		// 0x1b - это ESC-символ (\x1b или \033)
+		if currentByte == 0x1b {
+			inSequence = true // включаем режим пропуска
+			continue          // переходим к следующему байту
+		}
+		// Пропускаем все символы, относящиеся к покраске
+		if inSequence {
+			// ANSI-последовательность всегда заканчивается латинской буквой (чаще всего 'm')
+			// Ищем букву и отключаем пропуск
+			if (currentByte >= 'a' && currentByte <= 'z') || (currentByte >= 'A' && currentByte <= 'Z') {
+				inSequence = false
+			}
+			continue
+		}
+		b.WriteByte(currentByte)
+	}
+	return b.String()
+}
+
+// ---------------------------------------- Exit ----------------------------------------
 
 // Функция для выхода
 func quit(g *gocui.Gui, v *gocui.View) error {

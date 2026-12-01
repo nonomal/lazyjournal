@@ -1,4 +1,4 @@
-name: Docker build and push
+name: "[CI] Build docker image and push to Docker Hub"
 
 on:
   workflow_dispatch:
@@ -9,10 +9,6 @@ on:
         default: 'docker/debian/Dockerfile'
       Commit:
         description: "Commit sha for git checkout"
-        required: false
-        default: ''
-      Tag:
-        description: "Custom tag for docker image"
         required: false
         default: ''
       Lint:
@@ -31,14 +27,21 @@ on:
         description: 'Check run container'
         default: false
         type: boolean
-      Latest:
-        description: 'Push latest tag on Docker Hub'
-        default: false
-        type: boolean
       Push:
         description: 'Push custom tag on Docker Hub'
         default: false
         type: boolean
+      Tag:
+        description: "Custom tag (current version by default)"
+        required: false
+        default: ''
+      Latest:
+        description: 'Push latest tag on Docker Hub'
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -53,7 +56,7 @@ jobs:
 
     steps:
       - name: Checkout repository (custom branch and all commits)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -80,8 +83,9 @@ jobs:
         if: ${{ github.event.inputs.Container == 'true' }}
         run: |
           mkdir -p $HOME/.local/bin
-          version=$(curl -s https://api.github.com/repos/docker/compose/releases/latest | jq -r .tag_name)
-          curl -sSL "https://github.com/docker/compose/releases/download/$version/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
+          version=$(curl -sSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/docker/compose/releases/latest | jq -r .tag_name)
+          os=$(uname -s | tr '[:upper:]' '[:lower:]')
+          curl -sSLf "https://github.com/docker/compose/releases/download/$version/docker-compose-$os-$(uname -m)" -o /usr/local/bin/docker-compose
           sudo chmod +x /usr/local/bin/docker-compose
           mkdir -p $HOME/.docker/cli-plugins
           cp /usr/local/bin/docker-compose $HOME/.docker/cli-plugins/docker-compose
@@ -105,19 +109,15 @@ jobs:
 
       - name: Install Go
         if: ${{ github.event.inputs.Push == 'true' && github.event.inputs.Tag == '' }}
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
-          go-version: 1.25
+          go-version: 1.27.0
 
-      - name: Install dependencies
+      - name: Code verify and check build
         if: ${{ github.event.inputs.Push == 'true' && github.event.inputs.Tag == '' }}
         run: |
-          go fmt ./...
           go vet ./...
-          go get ./...
-          go mod tidy
-          go mod verify
-          go build -v ./...
+          go build -v -o /dev/null ./...
 
       - name: Get tag from app version for build
         if: ${{ github.event.inputs.Push == 'true' }}
@@ -133,27 +133,17 @@ jobs:
 
       - name: Install Docker Buildx
         if: ${{ github.event.inputs.Push == 'true' }}
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           driver: docker-container
           install: true
 
       - name: Login to Docker Hub
         if: ${{ github.event.inputs.Push == 'true' }}
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Docker image build and push on Docker Hub using latest tag
-        id: latestPush
-        if: ${{ github.event.inputs.Push == 'true' && github.event.inputs.Latest == 'true' }}
-        run: |
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            -t lifailon/lazyjournal:latest \
-            --push \
-            -f ${{ github.event.inputs.Dockerfile }} .
 
       - name: Docker image build and push on Docker Hub using current version or custom tag
         id: customPush
@@ -162,6 +152,16 @@ jobs:
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             -t lifailon/lazyjournal:$VERSION \
+            --push \
+            -f ${{ github.event.inputs.Dockerfile }} .
+
+      - name: Docker image build and push on Docker Hub using latest tag
+        id: latestPush
+        if: ${{ github.event.inputs.Push == 'true' && github.event.inputs.Latest == 'true' }}
+        run: |
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            -t lifailon/lazyjournal:latest \
             --push \
             -f ${{ github.event.inputs.Dockerfile }} .
 
@@ -195,5 +195,5 @@ jobs:
             ${{ steps.hadolint.outcome == 'success' && '✅' || (steps.hadolint.outcome == 'skipped' && '➖' || '❌') }} **Dockerfile hadolint check**: ${{ steps.hadolint.outcome }}
             ${{ steps.buildCheck.outcome == 'success' && '✅' || (steps.buildCheck.outcome == 'skipped' && '➖' || '❌') }} **Docker build only check**: ${{ steps.buildCheck.outcome }}
             ${{ steps.runContainerCheck.outcome == 'success' && '✅' || (steps.runContainerCheck.outcome == 'skipped' && '➖' || '❌') }} **Docker run container check**: ${{ steps.runContainerCheck.outcome }}
+            ${{ steps.customPush.outcome == 'success' && '✅' || (steps.customPush.outcome == 'skipped' && '➖' || '❌') }} **Docker image build and push using ${{ env.VERSION }} tag**: ${{ steps.customPush.outcome }}
             ${{ steps.latestPush.outcome == 'success' && '✅' || (steps.latestPush.outcome == 'skipped' && '➖' || '❌') }} **Docker image build and push using latest tag**: ${{ steps.latestPush.outcome }}
-            ${{ steps.customPush.outcome == 'success' && '✅' || (steps.customPush.outcome == 'skipped' && '➖' || '❌') }} **Docker image build and push using custom tag**: ${{ steps.customPush.outcome }}

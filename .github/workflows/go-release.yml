@@ -1,4 +1,4 @@
-name: CD (Release on GitHub)
+name: "[GO] Release publish on GitHub"
 
 on:
   workflow_dispatch:
@@ -27,14 +27,14 @@ jobs:
 
     steps:
       - name: Checkout repository (all commits)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Install Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
-          go-version: 1.26.1
+          go-version: 1.27.0
 
       - name: Get app version for tag
         if: ${{ github.event.inputs.Tag == 'true' }}
@@ -45,14 +45,22 @@ jobs:
       - name: Create git tag and branch for new version
         if: ${{ github.event.inputs.Tag == 'true' }}
         run: | 
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global user.name 'GitHub Actions'
+          git config --global user.email 'actions@github.com'
           git tag $VERSION
           git checkout -b "release/$VERSION"
           git push origin "release/$VERSION" $VERSION
 
       - name: Install goreleaser
-        run: go install github.com/goreleaser/goreleaser/v2@latest
+        run: GOTOOLCHAIN=auto go install github.com/goreleaser/goreleaser/v2@latest
+
+      - name: Import GPG key
+        id: import_gpg
+        if: ${{ github.event_name == 'push' || github.event.inputs.Tag == 'true' }}
+        uses: crazy-max/ghaction-import-gpg@v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
 
       - name: Go release check
         run: goreleaser --clean --skip=publish --skip=validate 2>&1 | tee goreleaser.log
@@ -61,10 +69,12 @@ jobs:
         run: cat dist/CHANGELOG.md >> $GITHUB_STEP_SUMMARY
 
       - name: Go release publish
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name == 'push' || github.event.inputs.Tag == 'true' }}
         uses: goreleaser/goreleaser-action@v7
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GPG_FINGERPRINT: ${{ steps.import_gpg.outputs.fingerprint }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         with:
           distribution: goreleaser
           args: release --clean
